@@ -14,7 +14,7 @@ import types
 
 import pytest
 
-from vusb import FULL_PACKET_BUG, FullPacketHeld, pattern, stop_child, wait_for, write
+from vusb import pattern, stop_child, wait_for, write
 
 MS_VID, MS_PID = 0x1209, 0x0002  # pid.codes test VID
 OFFSET = 64 * 1024  # bytes; away from the partition table the host reads at attach
@@ -61,36 +61,31 @@ def direct_io(op, dev, offset, size, path):
             f.write(buf)
 
 
-def run_io(disk, op, size, path, hang=AssertionError):
+def run_io(disk, op, size, path):
     """direct_io() in a child process. If it is still blocked after
-    IO_TIMEOUT s, stop the proxy, which fails the I/O, and raise `hang`."""
+    IO_TIMEOUT s, stop the proxy, which fails the I/O, and fail."""
     child = subprocess.Popen([sys.executable, __file__, op, disk.dev, str(OFFSET),
                               str(size), str(path)], stderr=subprocess.PIPE, text=True)
     try:
         error = child.communicate(timeout=IO_TIMEOUT)[1].strip()
     except subprocess.TimeoutExpired:
-        raise hang(f"O_DIRECT {op} of {size} bytes still running after {IO_TIMEOUT} s; "
-                   f"{stop_child(child, disk.proxy)}") from None
+        raise AssertionError(
+            f"O_DIRECT {op} of {size} bytes still running after {IO_TIMEOUT} s; "
+            f"{stop_child(child, disk.proxy)}") from None
     except BaseException:  # the test timeout's alarm, or an interrupt
         stop_child(child, disk.proxy)
         raise
     assert child.returncode == 0, f"O_DIRECT {op} of {size} bytes failed: {error}"
 
 
-@pytest.mark.parametrize("size", [
-    pytest.param(512, marks=pytest.mark.xfail(
-        strict=True, raises=FullPacketHeld, reason=FULL_PACKET_BUG)),
-    4096, 8192, 65536])
+@pytest.mark.parametrize("size", [512, 4096, 8192, 65536])
 def test_direct_io(disk, tmp_path, size):
     """One O_DIRECT write reaches the backing file, and one O_DIRECT read
     returns it."""
     data = pattern(size, seed=size % 251)
     source = tmp_path / "in"
     source.write_bytes(data)
-    # A write that ends on a full packet but doesn't fill whole 4096-byte
-    # requests is what the full-packet bug holds back.
-    run_io(disk, "write", size, source,
-           hang=FullPacketHeld if size % 4096 else AssertionError)
+    run_io(disk, "write", size, source)
     with open(disk.image, "rb") as f:
         f.seek(OFFSET)
         assert f.read(size) == data, "the write did not reach the backing file"

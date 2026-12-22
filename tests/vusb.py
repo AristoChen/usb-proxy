@@ -33,18 +33,6 @@ HID_REPORT_DESC = bytes([
     0x95, 0x40, 0x09, 0x01, 0x91, 0x02,
     0xC0])
 
-# The xfail reason for bulk OUT transfers that end on a full packet.
-FULL_PACKET_BUG = (
-    "known bug: usb-proxy reads bulk OUT data from the host in 4096-byte "
-    "requests, and a UDC completes a request only on a short packet or a full "
-    "buffer, so a transfer that ends on a full packet without a ZLP stays in "
-    "the proxy until more data arrives")
-
-
-class FullPacketHeld(Exception):
-    """Raised only on that bug's signature, so that an xfail with
-    raises=FullPacketHeld can't hide any other failure."""
-
 
 def read(path):
     with open(path) as f:

@@ -245,39 +245,50 @@ int control_request(const usb_ctrlrequest *setup_packet, int *nbytes,
 int send_iso_data(uint8_t endpoint, uint8_t *dataptr, int length, int timeout);
 
 int send_data(uint8_t endpoint, uint8_t attributes, uint8_t *dataptr,
-			int length, int timeout) {
+			int length, int timeout, std::atomic<bool> *please_stop) {
 	int transferred;
 	int attempt = 0;
 	int result = LIBUSB_SUCCESS;
 
-	bool incomplete_transfer = false;
+	int sent = 0;
+	bool timed_out = false;
 
 	switch (attributes & USB_ENDPOINT_XFERTYPE_MASK) {
 	case USB_ENDPOINT_XFER_CONTROL:
 		fprintf(stderr, "Can't send on a control endpoint.\n");
 		break;
 	case USB_ENDPOINT_XFER_BULK:
-		do {
-			result = libusb_bulk_transfer(dev_handle, endpoint, dataptr, length, &transferred, timeout);
-			//TODO retry transfer if incomplete
-			if (transferred != length) {
-				fprintf(stderr, "Incomplete Bulk transfer on EP%02x for attempt %d. length(%d), transferred(%d)\n",
-					endpoint, attempt, length, transferred);
-				incomplete_transfer = true;
-			}
-			if (result == LIBUSB_SUCCESS) {
-				if (incomplete_transfer)
-					printf("Resent Bulk transfer on EP%02x for attempt %d. length(%d), transferred(%d)\n",
-						endpoint, attempt, length, transferred);
+		while (true) {
+			transferred = 0;
+			result = libusb_bulk_transfer(dev_handle, endpoint, dataptr + sent,
+						length - sent, &transferred, timeout);
+			sent += transferred;
+			if (sent == length && (result == LIBUSB_SUCCESS || length > 0)) {
+				result = LIBUSB_SUCCESS;
 				if (verbose_level > 2)
-					printf("Sent %d bytes (Bulk) to EP%02x\n", transferred, endpoint);
+					printf("Sent %d bytes (Bulk) to EP%02x\n", sent, endpoint);
+				break;
 			}
-			if ((result == LIBUSB_ERROR_PIPE || result == LIBUSB_ERROR_TIMEOUT))
-				libusb_clear_halt(dev_handle, endpoint);
 
-			attempt++;
-		} while ((result == LIBUSB_ERROR_PIPE || result == LIBUSB_ERROR_TIMEOUT || transferred != length)
-					&& attempt < MAX_ATTEMPTS);
+			// A device that is not ready NAKs, which is normal bulk flow
+			// control. Keep offering the rest of the data, as a host would.
+			if (result == LIBUSB_ERROR_TIMEOUT) {
+				if (*please_stop || please_stop_eps)
+					break;
+				if (!timed_out)
+					fprintf(stderr, "Bulk transfer on EP%02x timed out, retrying. length(%d), sent(%d)\n",
+						endpoint, length, sent);
+				timed_out = true;
+				continue;
+			}
+
+			fprintf(stderr, "Incomplete Bulk transfer on EP%02x for attempt %d. length(%d), sent(%d)\n",
+				endpoint, attempt, length, sent);
+			if (result == LIBUSB_ERROR_PIPE)
+				libusb_clear_halt(dev_handle, endpoint);
+			if (++attempt >= MAX_ATTEMPTS)
+				break;
+		}
 		break;
 	case USB_ENDPOINT_XFER_INT:
 		result = libusb_interrupt_transfer(dev_handle, endpoint, dataptr, length, &transferred, timeout);
