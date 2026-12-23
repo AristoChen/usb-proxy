@@ -42,7 +42,7 @@ USBTEST_REQUEST = iowr(100, Param)
 
 # (test number, iterations, length, vary, sglen), from usbtest.c's
 # usbtest_do_ioctl(). usbtest ends every bulk OUT transfer with a ZLP, so
-# it can't show the full-packet bug; test_bulk.py does.
+# it doesn't cover transfers that end on a full packet; test_bulk.py does.
 CASES = [
     pytest.param(1, 50, 4096, 0, 0, id="1-bulk-write"),
     pytest.param(2, 50, 4096, 0, 0, id="2-bulk-read"),

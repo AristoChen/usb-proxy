@@ -744,7 +744,7 @@ void *ep_loop_write(void *arg) {
 					delete[] data;
 			} else {
 				int rv = send_data(thread_info.device_bEndpointAddress, ep.bmAttributes,
-						   data, length, USB_REQUEST_TIMEOUT);
+						   data, length, USB_REQUEST_TIMEOUT, please_stop);
 				if (rv == LIBUSB_ERROR_NO_DEVICE) {
 					delete[] data;
 					printf("EP%x(%s_%s): device likely reset, stopping thread\n",
@@ -885,6 +885,18 @@ void *ep_loop_read(void *arg) {
 			}
 		}
 		else {
+			// Stop reading while the device is behind, so that the host
+			// gets NAKed instead of the queue growing without limit.
+			if ((ep.bmAttributes & USB_ENDPOINT_XFERTYPE_MASK) != USB_ENDPOINT_XFER_ISOC) {
+				data_mutex->lock();
+				bool queue_full = data_queue->size() >= 32;
+				data_mutex->unlock();
+				if (queue_full) {
+					usleep(200);
+					continue;
+				}
+			}
+
 			io.inner.ep = ep_num;
 			io.inner.flags = 0;
 			// For ISO OUT, limit the buffer to one packet (wMaxPacketSize).
@@ -892,16 +904,17 @@ void *ep_loop_read(void *arg) {
 			// req->actual = req->length instead of the real frame size, which
 			// then triggers EMSGSIZE (-90) when forwarding to the physical device.
 			//
-			// Do the same for interrupt OUT. A UDC completes an OUT request
-			// only on a short packet or a full buffer, so a report of exactly
-			// wMaxPacketSize would wait in a 4096-byte request until the rest
-			// of the buffer filled. A HID host that sends one report and then
-			// waits for the device to answer would hang.
-			if ((ep.bmAttributes & USB_ENDPOINT_XFERTYPE_MASK) == USB_ENDPOINT_XFER_ISOC ||
-			    (ep.bmAttributes & USB_ENDPOINT_XFERTYPE_MASK) == USB_ENDPOINT_XFER_INT)
-				io.inner.length = usb_endpoint_maxp(&ep);
-			else
-				io.inner.length = sizeof(io.data);
+			// Do the same for interrupt and bulk OUT. A UDC completes an OUT
+			// request only on a short packet or a full buffer, so a transfer
+			// that ends on a full packet would wait in a 4096-byte request
+			// until the rest of the buffer filled. A host that sends one report or one disk
+			// block and then waits for the device to answer would hang.
+			io.inner.length = usb_endpoint_maxp(&ep);
+			// The gadget always runs at high speed, where bulk packets are at
+			// most 512 bytes, but a SuperSpeed device's descriptor says 1024.
+			if ((ep.bmAttributes & USB_ENDPOINT_XFERTYPE_MASK) == USB_ENDPOINT_XFER_BULK &&
+			    io.inner.length > 512)
+				io.inner.length = 512;
 
 			int rv = usb_raw_ep_read(fd, (struct usb_raw_ep_io *)&io);
 			if (rv < 0 && errno == ESHUTDOWN) {

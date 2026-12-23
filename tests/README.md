@@ -125,7 +125,7 @@ way.
 | `test_descriptors.py` | The copy has the target's device and configuration descriptors and strings, for the HID device and for a composite one (HID, NCM, mass storage). The composite one turns on WebUSB, so it also has a BOS, and the copy must have the same one. On a kernel whose configfs lacks WebUSB, neither device has a BOS, and the test only checks that the copy has none either. The JUnit property `composite_bos_coverage` says which of the two ran. |
 | `test_interrupt.py` | Interrupt OUT sends of 32, 100, 64, 16, 128 and 8 bytes reach the device within 1 s as the same packets. An idle interrupt IN endpoint yields no packets for 4 s. A 64-byte IN report arrives intact. |
 | `test_exit.py` | One SIGINT, or one SIGTERM, stops the proxy within 5 s with status 0. Unplugging the target makes it exit. After a replug, a new proxy brings the device back. |
-| `test_bulk.py` | An f_loopback target echoes bulk transfers of 100 bytes to 64 KiB intact, and a full packet followed by a ZLP. |
+| `test_bulk.py` | An f_loopback target echoes bulk transfers of 100 bytes to 64 KiB intact, including ones that end on a full packet, with and without a ZLP. When the target takes no data for 8 s, the host is held back, and no packet is lost, repeated or reordered. |
 | `test_mass_storage.py` | O_DIRECT writes of 512 B, 4 KiB, 8 KiB and 64 KiB through usb-storage reach the target's backing file, and O_DIRECT reads return them. |
 | `test_network.py` | NCM and ECM, each end of the link in its own network namespace: the host driver's switch to altsetting 1 goes through, pings of 56, 982 and 1472 bytes get through, 4 MiB each way over TCP arrive with the right SHA-256, and the link works again after the host driver is unbound and bound. |
 | `test_injection.py` | The README's injection examples on a boot mouse: pattern replacement, operations, rule order, and a Lua script (skipped if usb-proxy was built without Lua). |
@@ -155,12 +155,11 @@ removed.
 
 | Tests | Bug |
 |---|---|
-| `test_bulk.py::test_echo_full_packet` (512, 1024 and 4608 bytes), `test_mass_storage.py::test_direct_io[512]` | usb-proxy reads bulk OUT data from the host in 4096-byte requests, and a UDC completes a request only on a short packet or a full buffer. A transfer that ends on a full packet without a ZLP stays in the proxy until more data arrives. A 512-byte O_DIRECT write hangs; the test kills the proxy after 10 s. |
 | `test_descriptors.py::test_string_of_whole_packets` | usb-proxy never sets `USB_RAW_IO_FLAGS_ZERO` on ep0 replies. A reply shorter than `wLength` that ends on a full 64-byte packet gets no ZLP, and the host waits for its timeout: 5 s per such string at enumeration. f_ncm's interface string is one, so each NCM copy takes about 10 s longer to enumerate. |
 | `test_full_speed.py::test_interrupt_interval` | usb-proxy converts `bInterval` from full to high speed only for isochronous endpoints, so the host polls a full-speed device's interrupt endpoints 2^(bInterval-1) microframes apart: 64 ms instead of f_hid's 10 ms. |
 
 usbtest ends every bulk OUT transfer with a ZLP, so `test_usbtest.py`
-can't show the full-packet bug.
+doesn't cover transfers that end on a full packet; `test_bulk.py` does.
 
 Two more usb-proxy bugs have no test, because they depend on timing or on
 udevd:

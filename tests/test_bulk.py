@@ -1,6 +1,7 @@
 """Bulk transfers through the proxy, against an f_loopback target that
 sends every OUT transfer back on its IN endpoint."""
 
+import struct
 import threading
 import time
 
@@ -8,7 +9,7 @@ import pytest
 import usb.core
 import usb.util
 
-from vusb import FULL_PACKET_BUG, FullPacketHeld, open_copy, pattern
+from vusb import open_copy, pattern
 
 LB_VID, LB_PID = 0x1209, 0x0001  # pid.codes test VID; no host driver binds to it
 MAXP = 512
@@ -60,18 +61,46 @@ def test_echo(loopback, size):
     assert got == payload, f"sent {size} bytes, got back {len(got)}"
 
 
-@pytest.mark.xfail(strict=True, raises=FullPacketHeld, reason=FULL_PACKET_BUG)
 @pytest.mark.parametrize("size", [512, 1024, 4608])
 def test_echo_full_packet(loopback, size):
     """A transfer that ends on a full packet, with no ZLP after it."""
     payload = pattern(size, seed=size % 251)
     got = echo(loopback, payload)
-    if got != payload and payload.startswith(got):
-        raise FullPacketHeld(f"sent {size} bytes, only the first {len(got)} came back")
-    assert got == payload, f"sent {size} bytes, got back {len(got)} other bytes"
+    assert got == payload, f"sent {size} bytes, got back {len(got)}"
 
 
 def test_echo_full_packet_zlp(loopback):
     """The same, ended by a zero-length packet, as a host may do."""
     payload = pattern(512, seed=5)
     assert echo(loopback, payload, zlp=True) == payload
+
+
+def test_slow_device(loopback):
+    """A device that takes no data for 8 s: the host is held back, and
+    afterwards every packet arrives once and in order."""
+    count, per_write = 256, 8
+    packets = [struct.pack("<I", i) * (MAXP // 4) for i in range(count)]
+    written = []
+
+    def writer():
+        for i in range(0, count, per_write):
+            loopback.ep_out.write(b"".join(packets[i:i + per_write]), timeout=30000)
+            written.append(i)
+
+    # Nobody reads the echo, so the target runs out of requests and NAKs.
+    thread = threading.Thread(target=writer)
+    thread.start()
+    time.sleep(8)
+    accepted = len(written) * per_write
+
+    got = []
+    while len(got) < count:
+        try:
+            got.append(bytes(loopback.ep_in.read(MAXP, timeout=3000)))
+        except usb.core.USBTimeoutError:
+            break
+    thread.join()
+    numbers = [struct.unpack_from("<I", p)[0] for p in got]
+    assert numbers == list(range(count))
+    assert got == packets
+    assert accepted < count, "the proxy took all the data while the device was stalled"

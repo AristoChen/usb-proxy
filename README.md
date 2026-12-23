@@ -186,6 +186,8 @@ Note: The comment in the following template is only for explaining the meaning, 
 
 **Note on `ep_address`:** Always use the physical device's original endpoint address (as reported by `lsusb -v`), written as hex digits, e.g. `81` for `0x81`. This applies even when `--auto_remap_endpoints` is in use: remapping only changes the address advertised to the USB host in the descriptor; the proxy always matches injection rules against the original device address internally.
 
+**Note on packet boundaries:** For the `int`, `bulk` and `isoc` sections, rules are applied to one USB packet at a time (up to 512 bytes for high-speed bulk), in both directions. Offsets start at the beginning of each packet, and a pattern that spans two packets does not match.
+
 Three approaches are available, in order of increasing flexibility:
 
 ---
