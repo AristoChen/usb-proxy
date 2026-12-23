@@ -123,6 +123,7 @@ way.
 | File | What it checks |
 |---|---|
 | `test_descriptors.py` | The copy has the target's device and configuration descriptors and strings, for the HID device and for a composite one (HID, NCM, mass storage). The composite one turns on WebUSB, so it also has a BOS, and the copy must have the same one. On a kernel whose configfs lacks WebUSB, neither device has a BOS, and the test only checks that the copy has none either. The JUnit property `composite_bos_coverage` says which of the two ran. |
+| `test_control.py` | Control transfers of 4096 bytes get through both ways. An OUT request with a longer data stage, up to 65535 bytes, gets a stall, because neither usb-proxy's ep0 buffer nor libusb can take it, and ep0 works afterwards. |
 | `test_interrupt.py` | Interrupt OUT sends of 32, 100, 64, 16, 128 and 8 bytes reach the device within 1 s as the same packets. An idle interrupt IN endpoint yields no packets for 4 s. A 64-byte IN report arrives intact. |
 | `test_exit.py` | One SIGINT, or one SIGTERM, stops the proxy within 5 s with status 0. Unplugging the target makes it exit. After a replug, a new proxy brings the device back. |
 | `test_bulk.py` | An f_loopback target echoes bulk transfers of 100 bytes to 64 KiB intact, including ones that end on a full packet, with and without a ZLP. When the target takes no data for 8 s, the host is held back, and no packet is lost, repeated or reordered. |
@@ -197,7 +198,7 @@ mkdir /tmp/old && git archive a08301d | tar -x -C /tmp/old && make -C /tmp/old
 USB_PROXY=/tmp/old/usb-proxy tests/vm/run.sh
 ```
 
-There, 7 tests fail: the two signal tests and the unplug test (the proxy
+Failures there include the two signal tests and the unplug test (the proxy
 hangs on exit), `test_interrupt_out[64]`, `[128]` and the full-speed data
 test (a full interrupt packet waits in the proxy), and
 `test_interrupt_in_idle` (an idle endpoint yields a ZLP per second).
