@@ -1118,6 +1118,16 @@ void ep0_loop(int fd) {
 			continue;
 
 		struct usb_raw_transfer_io io;
+
+		// The host sets wLength, up to 65535, but io.data holds 4096 bytes,
+		// which is also libusb's limit for control transfers.
+		if (event.ctrl.wLength > sizeof(io.data)) {
+			printf("[Warning] Control request is too long, wLength(%d), stalling\n",
+				event.ctrl.wLength);
+			usb_raw_ep0_stall(fd);
+			continue;
+		}
+
 		io.inner.ep = 0;
 		io.inner.flags = 0;
 		io.inner.length = event.ctrl.wLength;
