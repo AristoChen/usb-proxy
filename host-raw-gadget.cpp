@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/time.h>
 
 #include <linux/types.h>
 
@@ -50,7 +51,16 @@ void usb_raw_run(int fd) {
 	}
 }
 
+// Events that ep0_answer_failed() has already fetched.
+static std::deque<struct usb_raw_control_event> early_events;
+
 void usb_raw_event_fetch(int fd, struct usb_raw_event *event) {
+	if (!early_events.empty()) {
+		*(struct usb_raw_control_event *)event = early_events.front();
+		early_events.pop_front();
+		return;
+	}
+
 	int rv = ioctl(fd, USB_RAW_IOCTL_EVENT_FETCH, event);
 	if (rv < 0) {
 		if (errno == EINTR) {
@@ -62,26 +72,48 @@ void usb_raw_event_fetch(int fd, struct usb_raw_event *event) {
 	}
 }
 
+static void noop_signal_handler(int) { }
+
+// Failing to answer one control request is not fatal: the host may have given
+// up on it or reset the device, or a signal interrupted us.
+static void ep0_answer_failed(int fd, const char *name) {
+	// Repeats, because a signal has no effect before ioctl() waits.
+	struct itimerval timer = { { 0, 5000 }, { 0, 5000 } };
+	struct usb_raw_control_event event = {};
+
+	perror(name);
+
+	// If the UDC refused the answer, Raw Gadget still has the request pending,
+	// and refuses all later ones until this one is stalled. But if the request
+	// is over, a stall could hit the next one. UDCs use the same errnos for
+	// both, but Raw Gadget queues no control event while a request is pending.
+	// So stall only if none comes within 5 ms. After a bus reset, the host
+	// waits longer than that before its next request.
+	signal(SIGALRM, noop_signal_handler);
+	setitimer(ITIMER_REAL, &timer, NULL);
+	do {
+		event.inner.length = sizeof(event.ctrl);
+		if (ioctl(fd, USB_RAW_IOCTL_EVENT_FETCH, &event) < 0) {
+			usb_raw_ep0_stall(fd);
+			break;
+		}
+		early_events.push_back(event);
+	} while (event.inner.type != USB_RAW_EVENT_CONTROL);
+	timer = {};
+	setitimer(ITIMER_REAL, &timer, NULL);
+}
+
 int usb_raw_ep0_read(int fd, struct usb_raw_ep_io *io) {
 	int rv = ioctl(fd, USB_RAW_IOCTL_EP0_READ, io);
-	if (rv < 0) {
-		if (errno == EBUSY ||
-		    errno == EINVAL ||
-		    errno == EINTR ||
-		    errno == ESHUTDOWN)
-			return rv;
-		perror("ioctl(USB_RAW_IOCTL_EP0_READ)");
-		exit(EXIT_FAILURE);
-	}
+	if (rv < 0)
+		ep0_answer_failed(fd, "ioctl(USB_RAW_IOCTL_EP0_READ)");
 	return rv;
 }
 
 int usb_raw_ep0_write(int fd, struct usb_raw_ep_io *io) {
 	int rv = ioctl(fd, USB_RAW_IOCTL_EP0_WRITE, io);
-	if (rv < 0) {
-		perror("ioctl(USB_RAW_IOCTL_EP0_WRITE)");
-		exit(EXIT_FAILURE);
-	}
+	if (rv < 0)
+		ep0_answer_failed(fd, "ioctl(USB_RAW_IOCTL_EP0_WRITE)");
 	return rv;
 }
 
@@ -189,14 +221,14 @@ int usb_raw_eps_info(int fd, struct usb_raw_eps_info *info) {
 }
 
 void usb_raw_ep0_stall(int fd) {
-	printf("ep0: stalling\n");
 	int rv = ioctl(fd, USB_RAW_IOCTL_EP0_STALL, 0);
 	if (rv < 0) {
-		if (errno == EBUSY)
-			return;
-		perror("ioctl(USB_RAW_IOCTL_EP0_STALL)");
-		exit(EXIT_FAILURE);
+		if (errno != EBUSY)
+			perror("ioctl(USB_RAW_IOCTL_EP0_STALL)");
+		return;
 	}
+	// Not earlier: if printing delays the stall, it can hit the next request.
+	printf("ep0: stalling\n");
 }
 
 void usb_raw_ep_set_halt(int fd, int ep) {
