@@ -169,13 +169,13 @@ static void rewrite_descriptor_addresses(uint8_t descriptor_type, uint8_t descri
 			break;
 
 		uint8_t dtype = data[offset + 1];
-		if (dtype == USB_DT_INTERFACE) {
+		if (dtype == USB_DT_INTERFACE && dlen >= USB_DT_INTERFACE_SIZE) {
 			uint8_t interface_number = data[offset + 2];
 			uint8_t alt_setting = data[offset + 3];
 			current_alt = find_altsetting(config, interface_number, alt_setting);
 			current_endpoint = 0;
 		}
-		else if (dtype == USB_DT_ENDPOINT) {
+		else if (dtype == USB_DT_ENDPOINT && dlen >= USB_DT_ENDPOINT_SIZE) {
 			if (current_alt && current_endpoint < current_alt->interface.bNumEndpoints) {
 				struct raw_gadget_endpoint *ep = &current_alt->endpoints[current_endpoint];
 				data[offset + 2] = ep->endpoint.bEndpointAddress;
@@ -190,7 +190,7 @@ static void rewrite_descriptor_addresses(uint8_t descriptor_type, uint8_t descri
 				current_endpoint++;
 			}
 		}
-		else if (dtype == USB_DT_CS_INTERFACE) {
+		else if (dtype == USB_DT_CS_INTERFACE && dlen > 6) {
 			if (current_alt && current_alt->interface.bInterfaceClass == USB_CLASS_VIDEO) {
 				uint8_t subtype = data[offset + 2];
 				// VideoStreaming Input Header descriptor: bEndpointAddress at offset 6.
