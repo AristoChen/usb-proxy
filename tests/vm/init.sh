@@ -23,6 +23,12 @@ export USB_PROXY=/tmp/results/usb-proxy
 export USB_PROXY_TEST_RESULTS=/tmp/results
 export PYTHONDONTWRITEBYTECODE=1
 
+# libusb learns from udevd that a device it has not opened has left. The
+# host's udev rules stay hidden, because they could touch the test devices.
+mount -t tmpfs tmpfs /etc/udev
+mount -t tmpfs tmpfs /usr/lib/udev
+/usr/lib/systemd/systemd-udevd --daemon
+
 echo "guest: Linux $(uname -r), up $(cut -d' ' -f1 /proc/uptime) s, $(nproc) CPU," \
 	"UDCs: $(ls /sys/class/udc | xargs)"
 cd "$REPO"

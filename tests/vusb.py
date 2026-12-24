@@ -2,6 +2,7 @@
 gadgets and the proxy process. conftest.py turns these into fixtures with
 guaranteed teardown. tests/README.md explains the topology."""
 
+import errno
 import glob
 import os
 import re
@@ -173,39 +174,42 @@ def char_dev(function_dir):
 class Proxy:
     """usb-proxy serving `pair`'s target as a copy on pair.copy_udc.
 
-    It runs in its own session, because hotplug_callback() does kill(0,
-    SIGINT). It also runs in a private mount namespace that hides every
-    dummy_hcd bus except the target's: the copy has the target's VID:PID,
-    and libusb must neither open the copy nor see it leave."""
+    It runs in its own session, so that stop() can kill the whole process
+    group, and in a private mount namespace that hides every dummy_hcd bus
+    except the target's, unless hide_others=False: the copy has the target's
+    VID:PID, and libusb must not open it. With wrapper=True, .proc is a shell
+    script that runs the proxy, and that exits with status 130 if a SIGINT
+    reaches it too."""
 
-    def __init__(self, pair, vid, pid, args, log_path):
+    def __init__(self, pair, vid, pid, args, log_path, hide_others=True, wrapper=False):
         self.pair = pair
         self.log_path = log_path
         hide = []
         for hcd in sorted(glob.glob("/sys/devices/platform/dummy_hcd.*")):
-            if os.path.basename(hcd) != pair.target_hcd:
+            if hide_others and os.path.basename(hcd) != pair.target_hcd:
                 bus = bus_number(os.path.basename(hcd))
                 hide += [hcd, f"/dev/bus/usb/{bus:03d}"]
         mounts = "".join(f"mount -t tmpfs none {shlex.quote(p)} && " for p in hide)
+        run = 'trap "exit 130" INT && "$@"' if wrapper else 'exec "$@"'
         cmd = ["unshare", "--mount", "--propagation", "private",
-               "sh", "-c", mounts + 'exec "$@"', "sh",
+               "sh", "-c", mounts + run, "sh",
                # Line-buffered, so the log survives a kill.
                "stdbuf", "-oL", "-eL", PROXY,
                "--device", pair.copy_udc, "--driver", "dummy_udc",
                "--vendor_id", f"{vid:04x}", "--product_id", f"{pid:04x}", *args]
-        # usb-proxy stops when any device with its VID:PID leaves, and a
-        # lagging udevd can still be announcing the removal of an earlier
-        # one, from a previous test or test_reconnect's kernel check.
-        if os.path.exists("/run/udev/control"):
-            subprocess.run(["udevadm", "settle", "--timeout=30"], check=False)
         with open(log_path, "wb") as log:
             self.proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
                                          cwd=tempfile.gettempdir(),
                                          start_new_session=True)
 
     def log(self):
-        with open(self.log_path, errors="replace") as f:
-            return f.read()
+        while True:
+            try:
+                with open(self.log_path, errors="replace") as f:
+                    return f.read()
+            except OSError as e:
+                if e.errno != errno.ENODATA:  # from 9p, if the log grows meanwhile
+                    raise
 
     def tail(self, lines=30):
         return "".join(self.log().splitlines(keepends=True)[-lines:])
@@ -267,14 +271,19 @@ def stop_child(child, proxy):
     return "; ".join(notes)
 
 
+_backends = []
+
+
 def backend():
-    """A pyusb backend with a libusb context of its own. Without udevd (as
-    in the VM), the system libusb never learns about devices that appear
-    after libusb_init(), and every test's copy is new. pyusb shares one
-    context per process, so this uses its private _LibUSB class, the same
-    in pyusb 1.2.1 and 1.3.1."""
+    """A pyusb backend with a libusb context of its own. The system libusb
+    learns from udevd, so late or never, about devices that appear after
+    libusb_init(), and every test's copy is new. pyusb shares one context
+    per process, so this uses its private _LibUSB class, the same in pyusb
+    1.2.1 and 1.3.1. The contexts stay until exit: pyusb frees a context
+    before its device, and libusb can crash on that if the device has left."""
     assert usb.backend.libusb1.get_backend(), "pyusb cannot load libusb"
-    return usb.backend.libusb1._LibUSB(usb.backend.libusb1._lib)
+    _backends.append(usb.backend.libusb1._LibUSB(usb.backend.libusb1._lib))
+    return _backends[-1]
 
 
 def find_device(bus, vid, pid):

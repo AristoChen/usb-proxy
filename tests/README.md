@@ -32,23 +32,21 @@ The fixtures in `conftest.py` (built on `vusb.py`) do the plumbing:
 
 Things the fixtures take care of:
 
-- `hotplug_callback()` calls `kill(0, SIGINT)`, so each proxy runs in its
-  own session.
+- Each proxy runs in its own session, so that a test can kill its whole
+  process group.
 - The copy has the same VID:PID as the target, on the same machine. Each
   proxy runs in a private mount namespace in which tmpfs hides every other
   dummy_hcd bus (`/sys/devices/platform/dummy_hcd.K` and
-  `/dev/bus/usb/NNN`).
+  `/dev/bus/usb/NNN`), except in `test_other_device_leaves`.
 - The guest's own drivers (usbhid, usb-storage, ...) bind to the copy.
   `claim()` detaches them before pyusb claims an interface.
-- The VM runs no udevd, so the system libusb never learns about devices
-  that appear after `libusb_init()`. `find_device()` gives pyusb a fresh
-  libusb context each time. The proxy needs nothing special: each one is a
-  new process that starts after its target exists, and libusb reports its
-  device leaving through the usbfs fd.
-- Where udevd runs (directly as root, or in other VM harnesses), it can
-  still be announcing the removal of an earlier device with the same
-  VID:PID when the next proxy starts, and usb-proxy stops on that (see the
-  bugs below). Each proxy starts only after `udevadm settle`.
+- libusb learns from udevd, and so with a delay, about devices that appear
+  after `libusb_init()`. `find_device()` gives pyusb a fresh libusb context
+  each time. The proxy needs nothing special: each one is a new process
+  that starts after its target exists, and libusb reports its device
+  leaving through the usbfs fd.
+- The VM runs udevd without the host's rules, which could touch the test
+  devices.
 - Every wait has a timeout. A test body that still runs after
   `USB_PROXY_TEST_TIMEOUT` seconds (default 120) fails; fixture setup and
   teardown rely on their own waits. Calls that can block in the kernel
@@ -72,17 +70,17 @@ USB_PROXY=/path/to/usb-proxy tests/vm/run.sh   # test another build
 status. The first run downloads and builds Linux 6.18.62 into
 `~/.cache/usb-proxy-vm`; later runs reuse it until `kernel.config` or
 `build-kernel.sh` changes. It uses KVM when `/dev/kvm` is usable, and TCG
-otherwise. The suite takes about 3 minutes under KVM.
+otherwise. The suite takes about 4 minutes under KVM.
 
 Host packages (Ubuntu 24.04): `qemu-system-x86 build-essential flex bison
 bc curl pkg-config libelf-dev libusb-1.0-0-dev libjsoncpp-dev python3-pytest
-python3-usb`, plus `iproute2` and `iputils-ping`, which most systems have.
-Instead of `python3-pytest` and `python3-usb`, a venv works: set `PYTHON`
-to its `python`. With `liblua5.4-dev` installed, `make` builds usb-proxy
-with Lua and the Lua injection test runs too.
+python3-usb`, plus `iproute2`, `iputils-ping` and `udev`, which most systems
+have. Instead of `python3-pytest` and `python3-usb`, a venv works: set
+`PYTHON` to its `python`. With `liblua5.4-dev` installed, `make` builds
+usb-proxy with Lua and the Lua injection test runs too.
 
 The guest's root is the host's `/`, shared read-only over 9p, so it runs the
-host's own python3, pytest, pyusb, `ip` and `ping`. Its `/tmp` is a
+host's own python3, pytest, pyusb, `ip`, `ping` and udevd. Its `/tmp` is a
 tmpfs. Results go to a writable share, `tests/vm/results/`, which each run
 empties first:
 
@@ -125,7 +123,7 @@ way.
 | `test_descriptors.py` | The copy has the target's device and configuration descriptors and strings, for the HID device and for a composite one (HID, NCM, mass storage). The composite one turns on WebUSB, so it also has a BOS, and the copy must have the same one. On a kernel whose configfs lacks WebUSB, neither device has a BOS, and the test only checks that the copy has none either. The JUnit property `composite_bos_coverage` says which of the two ran. |
 | `test_control.py` | Control transfers of 4096 bytes get through both ways. An OUT request with a longer data stage, up to 65535 bytes, gets a stall, because neither usb-proxy's ep0 buffer nor libusb can take it, and so does a request for a configuration, interface or altsetting that the descriptors don't have. An IN request without data gets through. Ep0 works after each of these, and after the host takes a request back or resets the copy while the proxy handles it. |
 | `test_interrupt.py` | Interrupt OUT sends of 32, 100, 64, 16, 128 and 8 bytes reach the device within 1 s as the same packets. An idle interrupt IN endpoint yields no packets for 4 s. A 64-byte IN report arrives intact. |
-| `test_exit.py` | One SIGINT, or one SIGTERM, stops the proxy within 5 s with status 0. Unplugging the target makes it exit. After a replug, a new proxy brings the device back. |
+| `test_exit.py` | One SIGINT, or one SIGTERM, stops the proxy within 5 s with status 0, also while it injects. One SIGINT stops a proxy that still waits for its device. Unplugging the target ends the proxy with status 0, but not a script that runs it. So does a reset after which the target comes back as a new device. The proxy goes on when another device with the target's VID:PID leaves (skipped without udevd). After a replug, a new proxy brings the device back. |
 | `test_bulk.py` | An f_loopback target echoes bulk transfers of 100 bytes to 64 KiB intact, including ones that end on a full packet, with and without a ZLP. When the target takes no data for 8 s, the host is held back, and no packet is lost, repeated or reordered. The host can switch between configurations with one and two interfaces, and each interface then echoes. |
 | `test_mass_storage.py` | O_DIRECT writes of 512 B, 4 KiB, 8 KiB and 64 KiB through usb-storage reach the target's backing file, and O_DIRECT reads return them. |
 | `test_network.py` | NCM and ECM, each end of the link in its own network namespace: the host driver's switch to altsetting 1 goes through, pings of 56, 982 and 1472 bytes get through, 4 MiB each way over TCP arrive with the right SHA-256, and the link works again after the host driver is unbound and bound. |
@@ -162,20 +160,6 @@ removed.
 usbtest ends every bulk OUT transfer with a ZLP, so `test_usbtest.py`
 doesn't cover transfers that end on a full packet; `test_bulk.py` does.
 
-Two more usb-proxy bugs have no test, because they depend on timing or on
-udevd:
-
-- The hotplug callback stops the proxy when any device with the target's
-  VID:PID leaves, not only the one it has open
-  (`libusb_hotplug_register_callback()` in `device-libusb.cpp`). With
-  udevd lagging, a stale removal of the previous device stopped a proxy
-  that had just started.
-- A stop signal that arrives while `ep0_loop()` handles an event, rather
-  than while it waits for one, makes it run its final cleanup. After a
-  reset or disconnect has already disabled the endpoints, that cleanup
-  disables them again with `ep_num` -1, raw-gadget answers `EBUSY`, and
-  the proxy exits with status 1.
-
 Two kernel bugs show up as well, not usb-proxy's:
 
 - In Linux 6.18, a dummy_hcd UDC never takes an ep0 request again after
@@ -198,9 +182,9 @@ mkdir /tmp/old && git archive a08301d | tar -x -C /tmp/old && make -C /tmp/old
 USB_PROXY=/tmp/old/usb-proxy tests/vm/run.sh
 ```
 
-Failures there include the two signal tests and the unplug test (the proxy
-hangs on exit), `test_interrupt_out[64]`, `[128]` and the full-speed data
-test (a full interrupt packet waits in the proxy), and
+Failures there include `test_signal_stops_proxy` and the unplug test (the
+proxy hangs on exit), `test_interrupt_out[64]`, `[128]` and the full-speed
+data test (a full interrupt packet waits in the proxy), and
 `test_interrupt_in_idle` (an idle endpoint yields a ZLP per second).
 `run.sh` copies the binary into the results, so it can live anywhere,
 including `/tmp`.

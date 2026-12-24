@@ -13,11 +13,15 @@ struct libusb_config_descriptor		**device_config_desc;
 pthread_t hotplug_monitor_thread;
 
 int hotplug_callback(struct libusb_context *ctx __attribute__((unused)),
-			struct libusb_device *dev __attribute__((unused)),
+			struct libusb_device *dev,
 			libusb_hotplug_event envet __attribute__((unused)),
 			void *user_data __attribute__((unused))) {
+	// The VID:PID filter also lets other devices through, even our own copy.
+	if (dev != libusb_get_device(dev_handle))
+		return 0;
+
 	printf("Hotplug event: device disconnected, stopping proxy...\n");
-	kill(0, SIGINT);
+	kill(getpid(), SIGINT);
 	return 0;
 }
 
