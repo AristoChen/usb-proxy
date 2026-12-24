@@ -1400,16 +1400,5 @@ void ep0_loop(int fd) {
 		}
 	}
 
-	struct raw_gadget_config *config = &host_device_desc.configs[host_device_desc.current_config];
-
-	for (int i = 0; i < config->config.bNumInterfaces; i++) {
-		struct raw_gadget_interface *iface = &config->interfaces[i];
-		int interface_num = iface->altsettings[iface->current_altsetting]
-			.interface.bInterfaceNumber;
-		terminate_eps(fd, host_device_desc.current_config, i,
-				iface->current_altsetting);
-		release_interface(interface_num);
-	}
-
 	printf("End for EP0, thread id(%d)\n", gettid());
 }

@@ -25,8 +25,6 @@ struct iso_batch_result {
 
 extern libusb_device			**devs;
 extern libusb_device_handle		*dev_handle;
-extern libusb_context			*context;
-extern libusb_hotplug_callback_handle	callback_handle;
 
 extern struct libusb_device_descriptor		device_device_desc;
 extern struct libusb_config_descriptor		**device_config_desc;

@@ -131,7 +131,9 @@ void handle_signal(int signum) {
 		static bool signal_received = false;
 		if (signal_received) {
 			printf("Signal received again, force exiting\n");
-			exit(1);
+			// exit() can deadlock in a signal handler.
+			fflush(stdout);
+			_exit(1);
 		}
 		if (signum == SIGTERM)
 			printf("Received SIGTERM, stopping...\n");
@@ -448,12 +450,6 @@ int main(int argc, char **argv)
 	int vendor_id = -1;
 	int product_id = -1;
 
-	struct sigaction action;
-	memset(&action, 0, sizeof(struct sigaction));
-	action.sa_handler = handle_signal;
-	sigaction(SIGTERM, &action, NULL);
-	sigaction(SIGINT, &action, NULL);
-
 	int opt, lopt, loidx;
 	const char *optstring = "hv";
 	const struct option long_options[] = {
@@ -588,6 +584,13 @@ int main(int argc, char **argv)
 	}
 	printf("Device opened successfully\n");
 
+	// Not earlier: until here nothing checks please_stop_ep0.
+	struct sigaction action;
+	memset(&action, 0, sizeof(struct sigaction));
+	action.sa_handler = handle_signal;
+	sigaction(SIGTERM, &action, NULL);
+	sigaction(SIGINT, &action, NULL);
+
 	// Detect physical device speed.
 	int libusb_speed = libusb_get_device_speed(libusb_get_device(dev_handle));
 	switch (libusb_speed) {
@@ -630,30 +633,8 @@ int main(int argc, char **argv)
 
 	ep0_loop(fd);
 
-	close(fd);
-
-	int bNumConfigurations = device_device_desc.bNumConfigurations;
-	for (int i = 0; i < bNumConfigurations; i++) {
-		int bNumInterfaces = device_config_desc[i]->bNumInterfaces;
-		for (int j = 0; j < bNumInterfaces; j++) {
-			int num_altsetting = device_config_desc[i]->interface[j].num_altsetting;
-			for (int k = 0; k < num_altsetting; k++) {
-				if (host_device_desc.configs[i].interfaces[j].altsettings[k].endpoints) {
-					delete[] host_device_desc.configs[i].interfaces[j].altsettings[k].endpoints;
-				}
-			}
-			delete[] host_device_desc.configs[i].interfaces[j].altsettings;
-		}
-		delete[] host_device_desc.configs[i].interfaces;
-	}
-	delete[] host_device_desc.configs;
-	delete[] device_config_desc;
-
-	if (context && callback_handle != -1) {
-		libusb_hotplug_deregister_callback(context, callback_handle);
-	}
-	// hotplug_monitor() never returns, so joining it would hang every
-	// exit, including the one after an unplug. Returning from main ends it.
-
-	return 0;
+	// The endpoint threads may still be running. Closing or destroying
+	// anything they use makes them fail or crash, so leave it to the kernel.
+	fflush(stdout);
+	_exit(0);
 }

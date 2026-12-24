@@ -81,11 +81,11 @@ def start_proxy(request, pair, make_gadget):
     started = []
     name = re.sub(r"[^\w.]+", "-", request.node.nodeid).strip("-")
 
-    def start(vid, pid, *args, ready=True):
+    def start(vid, pid, *args, ready=True, **kwargs):
         suffix = f"-{len(started)}" if started else ""
         log = f"{RESULTS}/proxy-logs/{name}{suffix}.log"
         print(f"proxy log: {log}")
-        proxy = Proxy(pair, vid, pid, args, log)
+        proxy = Proxy(pair, vid, pid, args, log, **kwargs)
         started.append(proxy)
         if ready:
             proxy.wait_ready()
