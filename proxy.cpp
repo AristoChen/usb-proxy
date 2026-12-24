@@ -1223,8 +1223,9 @@ void ep0_loop(int fd) {
 
 				if (set_configuration_done_once) { // Need to stop all threads for eps and cleanup
 					printf("Changing configuration\n");
-					for (int i = 0; i < config->config.bNumInterfaces; i++) {
-						struct raw_gadget_interface *iface = &config->interfaces[i];
+					struct raw_gadget_config *old = &host_device_desc.configs[host_device_desc.current_config];
+					for (int i = 0; i < old->config.bNumInterfaces; i++) {
+						struct raw_gadget_interface *iface = &old->interfaces[i];
 						int interface_num = iface->altsettings[iface->current_altsetting]
 							.interface.bInterfaceNumber;
 						terminate_eps(fd, host_device_desc.current_config, i,
