@@ -466,7 +466,9 @@ int receive_data(uint8_t endpoint, uint8_t attributes, uint16_t maxPacketSize,
 				libusb_clear_halt(dev_handle, endpoint);
 
 			attempt++;
-		} while ((result == LIBUSB_ERROR_PIPE || result == LIBUSB_ERROR_TIMEOUT) && attempt < MAX_ATTEMPTS);
+			// After a timeout, return, so that the caller can check whether to
+			// stop. The host waits only 5 s for a new configuration or altsetting.
+		} while (result == LIBUSB_ERROR_PIPE && attempt < MAX_ATTEMPTS);
 		break;
 	case USB_ENDPOINT_XFER_INT:
 		*dataptr = new uint8_t[maxPacketSize];

@@ -9,7 +9,7 @@ import pytest
 import usb.core
 import usb.util
 
-from vusb import open_copy, pattern
+from vusb import open_copy, pattern, write
 
 LB_VID, LB_PID = 0x1209, 0x0001  # pid.codes test VID; no host driver binds to it
 MAXP = 512
@@ -104,3 +104,19 @@ def test_slow_device(loopback):
     assert numbers == list(range(count))
     assert got == packets
     assert accepted < count, "the proxy took all the data while the device was stalled"
+
+
+def test_switch_configuration(pair, make_gadget, start_proxy):
+    """The host switches between configurations with one and two interfaces."""
+    gadget = make_gadget(LB_VID, LB_PID, "Two configurations")
+    for name, config in (("Loopback.0", 1), ("Loopback.1", 2), ("Loopback.2", 2)):
+        gadget.function(name, config, bulk_buflen=str(MAXP))
+    pair.plug(gadget)
+    start_proxy(LB_VID, LB_PID)
+    for config in (2, 1, 2):
+        write(f"{pair.copy_sysfs}/bConfigurationValue", str(config))
+        for interface in range(config):
+            link = open_copy(pair.copy_bus, LB_VID, LB_PID, interface)
+            payload = pattern(1000, seed=10 * config + interface)
+            assert echo(link, payload) == payload, f"configuration {config}, interface {interface}"
+            usb.util.dispose_resources(link.dev)

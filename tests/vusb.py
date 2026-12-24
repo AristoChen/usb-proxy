@@ -111,7 +111,7 @@ class Pair:
 
 
 class Gadget:
-    """A configfs gadget with one configuration. remove() undoes all of it."""
+    """A configfs gadget. remove() undoes all of it."""
 
     def __init__(self, name, vid, pid, product, max_speed=None):
         self.path = f"{CONFIGFS}/{name}"
@@ -124,17 +124,19 @@ class Gadget:
         write(f"{self.path}/strings/0x409/manufacturer", "usb-proxy tests")
         write(f"{self.path}/strings/0x409/product", product)
         write(f"{self.path}/strings/0x409/serialnumber", f"{vid:04x}{pid:04x}")
-        os.mkdir(f"{self.path}/configs/c.1")
-        write(f"{self.path}/configs/c.1/MaxPower", "100")
 
-    def function(self, name, **attrs):
+    def function(self, name, config=1, **attrs):
         """Create functions/<name> (e.g. "hid.usb0"), set its attributes in
-        order, and add it to the configuration. Returns its directory."""
+        order, and add it to a configuration. Returns its directory."""
         func = f"{self.path}/functions/{name}"
         os.mkdir(func)
         for attr, value in attrs.items():
             write(f"{func}/{attr}", value)
-        os.symlink(func, f"{self.path}/configs/c.1/{name}")
+        config_dir = f"{self.path}/configs/c.{config}"
+        if not os.path.isdir(config_dir):
+            os.mkdir(config_dir)
+            write(f"{config_dir}/MaxPower", "100")
+        os.symlink(func, f"{config_dir}/{name}")
         return func
 
     def bind(self, udc):
@@ -147,11 +149,11 @@ class Gadget:
 
     def remove(self):
         self.unbind()
-        config = f"{self.path}/configs/c.1"
-        for entry in os.listdir(config):
-            if os.path.islink(f"{config}/{entry}"):
-                os.unlink(f"{config}/{entry}")
-        os.rmdir(config)
+        for config in glob.glob(f"{self.path}/configs/*"):
+            for entry in os.listdir(config):
+                if os.path.islink(f"{config}/{entry}"):
+                    os.unlink(f"{config}/{entry}")
+            os.rmdir(config)
         for func in os.listdir(f"{self.path}/functions"):
             os.rmdir(f"{self.path}/functions/{func}")
         os.rmdir(f"{self.path}/strings/0x409")
