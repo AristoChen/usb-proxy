@@ -1117,7 +1117,9 @@ void ep0_loop(int fd) {
 		if (event.inner.type != USB_RAW_EVENT_CONTROL)
 			continue;
 
-		struct usb_raw_transfer_io io;
+		// Zeroed, because the host may send less data than wLength says, and the
+		// device must not get old stack contents instead.
+		struct usb_raw_transfer_io io = {};
 
 		// The host sets wLength, up to 65535, but io.data holds 4096 bytes,
 		// which is also libusb's limit for control transfers.
@@ -1135,7 +1137,7 @@ void ep0_loop(int fd) {
 		int injection_flags = USB_INJECTION_FLAG_NONE;
 		int nbytes = 0;
 		int result = 0;
-		unsigned char *control_data = new unsigned char[event.ctrl.wLength];
+		unsigned char *control_data = (unsigned char *)io.data;
 
 		// For endpoint-directed class requests, translate the gadget-side
 		// endpoint address in wIndex to the physical device's address.
@@ -1149,10 +1151,10 @@ void ep0_loop(int fd) {
 		}
 
 		int rv = -1;
-		if (event.ctrl.bRequestType & USB_DIR_IN) {
+		// Raw Gadget treats an IN request without data as an OUT one.
+		if ((event.ctrl.bRequestType & USB_DIR_IN) && event.ctrl.wLength) {
 			result = control_request(&event.ctrl, &nbytes, &control_data, USB_REQUEST_TIMEOUT);
 			if (result == 0) {
-				memcpy(&io.data[0], control_data, nbytes);
 				io.inner.length = nbytes;
 
 				if (injection_enabled) {
@@ -1161,10 +1163,8 @@ void ep0_loop(int fd) {
 					case USB_INJECTION_FLAG_NONE:
 						break;
 					case USB_INJECTION_FLAG_IGNORE:
-						delete[] control_data;
 						continue;
 					case USB_INJECTION_FLAG_STALL:
-						delete[] control_data;
 						usb_raw_ep0_stall(fd);
 						continue;
 					default:
@@ -1215,6 +1215,7 @@ void ep0_loop(int fd) {
 				}
 				if (desired_config < 0) {
 					printf("[Warning] Skip changing configuration, wValue(%d) is invalid\n", event.ctrl.wValue);
+					usb_raw_ep0_stall(fd);
 					continue;
 				}
 
@@ -1269,6 +1270,7 @@ void ep0_loop(int fd) {
 				}
 				if (desired_interface < 0) {
 					printf("[Warning] Skip changing interface, wIndex(%d) is invalid\n", event.ctrl.wIndex);
+					usb_raw_ep0_stall(fd);
 					continue;
 				}
 
@@ -1283,6 +1285,7 @@ void ep0_loop(int fd) {
 				}
 				if (desired_altsetting < 0) {
 					printf("[Warning] Skip changing alt_setting, wValue(%d) is invalid\n", event.ctrl.wValue);
+					usb_raw_ep0_stall(fd);
 					continue;
 				}
 
@@ -1336,10 +1339,8 @@ void ep0_loop(int fd) {
 					case USB_INJECTION_FLAG_NONE:
 						break;
 					case USB_INJECTION_FLAG_IGNORE:
-						delete[] control_data;
 						continue;
 					case USB_INJECTION_FLAG_STALL:
-						delete[] control_data;
 						usb_raw_ep0_stall(fd);
 						continue;
 					default:
@@ -1388,7 +1389,6 @@ void ep0_loop(int fd) {
 						printData(io, 0x00, "control", "out");
 
 					clamp_uvc_probe_commit(&event.ctrl, io);
-					memcpy(control_data, io.data, event.ctrl.wLength);
 
 					result = control_request(&event.ctrl, &nbytes, &control_data, USB_REQUEST_TIMEOUT);
 					if (result == 0) {
@@ -1397,8 +1397,6 @@ void ep0_loop(int fd) {
 				}
 			}
 		}
-
-		delete[] control_data;
 	}
 
 	struct raw_gadget_config *config = &host_device_desc.configs[host_device_desc.current_config];

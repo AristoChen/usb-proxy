@@ -1,19 +1,21 @@
-"""Control transfers with a long data stage. The host sets wLength, up to
-65535, but usb-proxy's ep0 buffer and libusb both end at 4096 bytes."""
+"""Control transfers. The proxy has to answer every request, or drop it with
+a stall: while one is pending, Raw Gadget refuses all later ones, and ep0
+stays dead until the proxy is restarted."""
 
 import ctypes
 import errno
 import os
 import select
 import struct
+import time
 
 import pytest
 import usb.util
 
-from vusb import find_device, pattern
+from vusb import find_device, pattern, wait_for
 
 VID, PID = 0x1209, 0x0001  # pid.codes test VID; no host driver binds to it
-LIMIT = 4096
+LIMIT = 4096  # bytes; where both usb-proxy's ep0 buffer and libusb end
 
 
 class Urb(ctypes.Structure):
@@ -27,7 +29,9 @@ class Urb(ctypes.Structure):
 
 
 USBDEVFS_SUBMITURB = 2 << 30 | ctypes.sizeof(Urb) << 16 | ord("U") << 8 | 10
+USBDEVFS_DISCARDURB = ord("U") << 8 | 11
 USBDEVFS_REAPURBNDELAY = 1 << 30 | ctypes.sizeof(ctypes.c_void_p) << 16 | ord("U") << 8 | 13
+USBDEVFS_RESET = ord("U") << 8 | 20
 USBDEVFS_URB_TYPE_CONTROL = 2
 libc = ctypes.CDLL(None, use_errno=True)
 
@@ -38,16 +42,23 @@ def usbfs(fd, request, arg):
         raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))
 
 
-def control_out(dev, setup, data):
-    """Send a control OUT request as a URB, because libusb refuses more than
-    4096 bytes. Returns 0 or the errno it failed with."""
-    packet = ctypes.create_string_buffer(
-        struct.pack("<BBHHH", *setup, len(data)) + data, 8 + len(data))
+def control(dev, setup, length=0, then=None, delay=0):
+    """Send a control request as a URB, because libusb refuses more than 4096
+    bytes. Returns 0 or the errno it failed with. After `delay` s, also send
+    the usbfs request `then`, to discard the URB or to reset the device."""
+    packet = ctypes.create_string_buffer(struct.pack("<BBHHH", *setup, length), 8 + length)
     urb = Urb(type=USBDEVFS_URB_TYPE_CONTROL, buffer=ctypes.addressof(packet),
               buffer_length=len(packet))
     fd = os.open(f"/dev/bus/usb/{dev.bus:03d}/{dev.address:03d}", os.O_RDWR)
     try:
         usbfs(fd, USBDEVFS_SUBMITURB, urb)
+        if then:
+            time.sleep(delay)
+            try:
+                usbfs(fd, then, urb)
+            except OSError as e:
+                if e.errno != errno.EINVAL:  # the URB to discard is already done
+                    raise
         assert select.select([], [fd], [], 5)[1], "the request got no answer for 5 s"
         usbfs(fd, USBDEVFS_REAPURBNDELAY, ctypes.c_void_p())
     finally:
@@ -85,5 +96,57 @@ def test_longest(copy):
 ])
 def test_too_long(copy, setup):
     for length in (LIMIT + 1, 65535):
-        assert control_out(copy, setup, bytes(length)) == errno.EPIPE
+        assert control(copy, setup, length) == errno.EPIPE
         check_longest(copy, seed=length % 251)
+
+
+@pytest.mark.parametrize("setup", [
+    pytest.param((0x00, 0x09, 0, 0), id="configuration-0"),
+    pytest.param((0x00, 0x09, 99, 0), id="configuration-99"),
+    # Recipient "device", because usbfs knows that there is no interface 99.
+    pytest.param((0x00, 0x0B, 0, 99), id="interface-99"),
+    pytest.param((0x01, 0x0B, 99, 0), id="altsetting-99"),
+])
+def test_unknown_setting(copy, setup):
+    """The proxy can't switch to a setting that is not in the descriptors."""
+    assert control(copy, setup) == errno.EPIPE
+    check_longest(copy, seed=1)
+
+
+def test_in_without_data(copy):
+    """Without a data stage the direction bit means nothing. Raw Gadget takes
+    such a request for an OUT one."""
+    assert control(copy, (0xC0, 0x5C, 0, 0)) == 0
+    check_longest(copy, seed=1)
+
+
+ANY_REQUEST = pytest.mark.parametrize("setup, length", [
+    pytest.param((0xC0, 0x5C, 0, 0), 64, id="in"),
+    pytest.param((0x40, 0x5B, 0, 0), 64, id="out"),
+    pytest.param((0x40, 0x5B, 0, 0), 0, id="no-data"),
+])
+
+
+@ANY_REQUEST
+def test_host_gives_up(copy, setup, length):
+    """A host that takes a request back, as after a timeout, gets the right
+    answers to its next ones. The delays cover the time that the proxy takes
+    to answer."""
+    config = copy.ctrl_transfer(0x80, 0x06, 0x0200, 0, 64)
+    results = []
+    for i in range(100):
+        results.append(control(copy, setup, length, USBDEVFS_DISCARDURB, delay=i * 2e-5))
+        # Raw Gadget refuses these until the proxy is done with the first one.
+        wait_for(lambda: control(copy, (0x80, 0x06, 0x0100, 0), 18) == 0,
+                 2, "ep0 to work again", step=0)
+        assert copy.ctrl_transfer(0x80, 0x06, 0x0200, 0, 64) == config
+    assert errno.ENOENT in results, "every request was answered before the host took it back"
+    check_longest(copy, seed=1)
+
+
+@ANY_REQUEST
+def test_reset_during_request(copy, setup, length):
+    """The host resets the device while the proxy handles a request."""
+    for i in range(8):
+        control(copy, setup, length, USBDEVFS_RESET, delay=i * 2e-4)
+        check_longest(copy, seed=i)
