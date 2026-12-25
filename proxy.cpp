@@ -967,6 +967,11 @@ void process_eps(int fd, int config, int interface, int altsetting) {
 	for (int i = 0; i < alt->interface.bNumEndpoints; i++) {
 		struct raw_gadget_endpoint *ep = &alt->endpoints[i];
 
+		// Raw Gadget refuses endpoints of size 0, and no data can go through
+		// them. Bluetooth adapters have some in altsetting 0.
+		if (!usb_endpoint_maxp(&ep->endpoint))
+			continue;
+
 		int addr = usb_endpoint_num(&ep->endpoint);
 		assert(addr != 0);
 
@@ -1049,7 +1054,8 @@ void terminate_eps(int fd, int config, int interface, int altsetting) {
 	// Phase 3: Clean up resources after all threads have exited.
 	for (int i = 0; i < alt->interface.bNumEndpoints; i++) {
 		struct raw_gadget_endpoint *ep = &alt->endpoints[i];
-		usb_raw_ep_disable(fd, ep->thread_info.ep_num);
+		if (ep->thread_info.ep_num >= 0)
+			usb_raw_ep_disable(fd, ep->thread_info.ep_num);
 		ep->thread_info.ep_num = -1;
 
 		delete ep->thread_info.data_queue;

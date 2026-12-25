@@ -23,7 +23,7 @@ EP_ENABLE = ioc(1, 5, 9)
 EVENT_CONTROL = 2
 
 GET_DESCRIPTOR, SET_CONFIGURATION = 6, 9
-ENDPOINT = 5
+ENDPOINT, ISOCHRONOUS = 5, 1
 HIGH_SPEED = 3
 
 
@@ -33,7 +33,8 @@ def main(udc, device, config, report):
     endpoints, offset = [], 0
     while offset < len(config):
         descriptor = config[offset:offset + config[offset]]
-        if descriptor[1] == ENDPOINT:
+        # dummy_hcd has no isochronous endpoints.
+        if descriptor[1] == ENDPOINT and descriptor[3] & 3 != ISOCHRONOUS:
             endpoints.append(descriptor.ljust(9, b"\0"))
         offset += len(descriptor)
 
