@@ -17,6 +17,9 @@ VID, PID = 0x1209, 0x0001  # pid.codes test VID
 ISOCHRONOUS, BULK, INTERRUPT = 1, 2, 3
 VIDEO = 14
 
+with_and_without_remapping = pytest.mark.parametrize(
+    "options", [[], ["--auto_remap_endpoints"]], ids=["as-is", "remap"])
+
 
 def hid_interface(number, ep_address):
     """An interface that usbhid binds to, with an interrupt IN endpoint."""
@@ -78,12 +81,13 @@ def test_interface_numbers(pair, plug, start_proxy):
     usb.util.dispose_resources(dev)
 
 
-def test_empty_endpoint(pair, plug, start_proxy):
+@with_and_without_remapping
+def test_empty_endpoint(pair, plug, start_proxy, options):
     """The isochronous endpoints of a Bluetooth adapter have size 0 in
     altsetting 0. Raw Gadget refuses to enable them, but the host can use
     both altsettings."""
     plug(*altsetting(0, (0x82, ISOCHRONOUS, 0)), *altsetting(1, (0x81, INTERRUPT, 64)))
-    start_proxy(VID, PID)
+    start_proxy(VID, PID, *options)
     dev = find_device(pair.copy_bus, VID, PID)
     claim(dev, 0)
     for number in 1, 0:
@@ -92,7 +96,8 @@ def test_empty_endpoint(pair, plug, start_proxy):
     usb.util.dispose_resources(dev)
 
 
-def test_refused_endpoint(pair, plug, start_proxy):
+@with_and_without_remapping
+def test_refused_endpoint(pair, plug, start_proxy, options):
     """dummy_hcd has no isochronous endpoints. The other ones of altsetting 0
     work, also when the host comes back to it. The host gets a stall when it
     asks for altsetting 2, at once, although that has an idle endpoint, and
@@ -100,7 +105,7 @@ def test_refused_endpoint(pair, plug, start_proxy):
     plug(*altsetting(0, (0x02, ISOCHRONOUS, 64), (0x81, INTERRUPT, 64), (0x82, ISOCHRONOUS, 64)),
          *altsetting(1, (0x83, INTERRUPT, 64)),
          *altsetting(2, (0x84, BULK, 512), (0x85, ISOCHRONOUS, 64)))
-    start_proxy(VID, PID)
+    start_proxy(VID, PID, *options)
     dev = find_device(pair.copy_bus, VID, PID)
     claim(dev, 0)
     for number, address in [(0, 0x81), (1, 0x83)] * 2:
@@ -141,4 +146,22 @@ def test_remapped_camera(pair, plug, start_proxy):
     claim(dev, 0)
     dev.set_interface_altsetting(0, 1)
     assert read(f"{pair.target_sysfs}:1.0/bAlternateSetting") == "2"
+    usb.util.dispose_resources(dev)
+
+
+def test_remapped_addresses(pair, plug, start_proxy):
+    """With --auto_remap_endpoints, each of 30 endpoints gets its own address.
+    The isochronous ones fit nowhere, and take no place from the interrupt
+    ones, which need all interrupt IN endpoints that dummy_hcd has."""
+    interrupt = [0x80 | number for number in (3, 4, 5, 7, 8, 9, 10, 15)]
+    isochronous = {*range(0x01, 0x10), *range(0x81, 0x90)} - {*interrupt}
+    plug(*altsetting(0, *[(address, ISOCHRONOUS, 64) for address in sorted(isochronous)],
+                     *[(address, INTERRUPT, 64) for address in interrupt]))
+    start_proxy(VID, PID, "--auto_remap_endpoints")
+    dev = find_device(pair.copy_bus, VID, PID)
+    claim(dev, 0)
+    endpoints = dev[0][(0, 0)].endpoints()
+    assert len({endpoint.bEndpointAddress for endpoint in endpoints}) == 30
+    assert {read_in(endpoint, 64, 2)[:1] for endpoint in endpoints
+            if endpoint.bmAttributes == INTERRUPT} == {bytes([address]) for address in interrupt}
     usb.util.dispose_resources(dev)

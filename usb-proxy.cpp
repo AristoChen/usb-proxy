@@ -189,12 +189,8 @@ static bool candidate_supports_endpoint(const EndpointCandidate &candidate,
 }
 
 static uint8_t compute_host_endpoint_address(const EndpointCandidate &candidate,
-					     uint8_t device_address,
 					     bool dir_in)
 {
-	if (candidate.info.addr == USB_RAW_EP_ADDR_ANY)
-		return device_address;
-
 	uint8_t host_address = static_cast<uint8_t>(candidate.info.addr);
 	if (dir_in)
 		host_address |= USB_DIR_IN;
@@ -218,11 +214,43 @@ static int find_candidate_index(const std::vector<EndpointCandidate> &candidates
 	return -1;
 }
 
-static int remap_config_endpoints(struct raw_gadget_config *config,
-				  const std::vector<EndpointCandidate> &candidates)
+static void remap_config_endpoints(struct raw_gadget_config *config,
+				   const std::vector<EndpointCandidate> &candidates)
 {
 	std::vector<bool> candidate_used(candidates.size(), false);
+	std::vector<bool> address_used(256, false);
 	std::unordered_map<uint8_t, size_t> device_to_candidate;
+	std::unordered_map<uint8_t, uint8_t> device_to_host;
+
+	// Find the endpoints that the UDC can host first, so that the others
+	// don't get a number that one of these needs.
+	for (int i = 0; i < config->config.bNumInterfaces; i++) {
+		struct raw_gadget_interface *iface = &config->interfaces[i];
+		for (int j = 0; j < iface->num_altsettings; j++) {
+			struct raw_gadget_altsetting *alt = &iface->altsettings[j];
+			for (int k = 0; k < alt->interface.bNumEndpoints; k++) {
+				struct raw_gadget_endpoint *ep = &alt->endpoints[k];
+				uint8_t device_address = ep->device_bEndpointAddress;
+				if (device_to_candidate.count(device_address))
+					continue;
+
+				int idx = find_candidate_index(candidates,
+							       candidate_used,
+							       ep->endpoint);
+				if (idx < 0)
+					continue;
+				device_to_candidate[device_address] = idx;
+				candidate_used[idx] = true;
+
+				if (candidates[idx].info.addr != USB_RAW_EP_ADDR_ANY) {
+					uint8_t host_address = compute_host_endpoint_address(
+						candidates[idx], usb_endpoint_dir_in(&ep->endpoint));
+					device_to_host[device_address] = host_address;
+					address_used[host_address] = true;
+				}
+			}
+		}
+	}
 
 	for (int i = 0; i < config->config.bNumInterfaces; i++) {
 		struct raw_gadget_interface *iface = &config->interfaces[i];
@@ -233,30 +261,18 @@ static int remap_config_endpoints(struct raw_gadget_config *config,
 			for (int k = 0; k < alt->interface.bNumEndpoints; k++) {
 				struct raw_gadget_endpoint *ep = &alt->endpoints[k];
 				uint8_t device_address = ep->device_bEndpointAddress;
-				auto existing = device_to_candidate.find(device_address);
 
-				size_t candidate_index;
-				if (existing != device_to_candidate.end()) {
-					candidate_index = existing->second;
+				// An endpoint without a number so far can have any, or the
+				// UDC can't host it. Keep the device's if it is free.
+				uint8_t &host_address = device_to_host[device_address];
+				if (!host_address) {
+					host_address = device_address;
+					if (address_used[host_address])
+						host_address |= USB_ENDPOINT_NUMBER_MASK;
+					while (address_used[host_address])
+						host_address--;
+					address_used[host_address] = true;
 				}
-				else {
-					int idx = find_candidate_index(candidates,
-								       candidate_used,
-								       ep->endpoint);
-					if (idx < 0) {
-						printf("Failed to remap endpoint 0x%02x "
-						       "(interface %u, alt %u)\n",
-						       device_address, iface_num, alt_setting);
-						return -1;
-					}
-					candidate_index = (size_t)idx;
-					device_to_candidate[device_address] = candidate_index;
-					candidate_used[candidate_index] = true;
-				}
-
-				bool dir_in = usb_endpoint_dir_in(&ep->endpoint);
-				uint8_t host_address = compute_host_endpoint_address(
-					candidates[candidate_index], device_address, dir_in);
 
 				if (host_address != ep->endpoint.bEndpointAddress) {
 					printf("Remapping endpoint 0x%02x -> 0x%02x "
@@ -265,7 +281,11 @@ static int remap_config_endpoints(struct raw_gadget_config *config,
 				}
 
 				ep->endpoint.bEndpointAddress = host_address;
-				ep->udc_maxpacket_limit = candidates[candidate_index].info.limits.maxpacket_limit;
+
+				auto candidate = device_to_candidate.find(device_address);
+				if (candidate == device_to_candidate.end())
+					continue;
+				ep->udc_maxpacket_limit = candidates[candidate->second].info.limits.maxpacket_limit;
 
 				// Clamp isochronous max packet size to UDC limit; UDC can't do high bandwidth.
 				if (usb_endpoint_type(&ep->endpoint) == USB_ENDPOINT_XFER_ISOC &&
@@ -280,8 +300,6 @@ static int remap_config_endpoints(struct raw_gadget_config *config,
 			}
 		}
 	}
-
-	return 0;
 }
 
 static int remap_host_endpoints_if_needed(int fd)
@@ -305,10 +323,8 @@ static int remap_host_endpoints_if_needed(int fd)
 		candidates.push_back(candidate);
 	}
 
-	for (int i = 0; i < host_device_desc.device.bNumConfigurations; i++) {
-		if (remap_config_endpoints(&host_device_desc.configs[i], candidates) < 0)
-			return -1;
-	}
+	for (int i = 0; i < host_device_desc.device.bNumConfigurations; i++)
+		remap_config_endpoints(&host_device_desc.configs[i], candidates);
 
 	return 0;
 }
