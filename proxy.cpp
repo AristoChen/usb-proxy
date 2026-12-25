@@ -232,7 +232,7 @@ static void maybe_override_descriptor(struct usb_ctrlrequest *ctrl,
 				     (uint8_t *)io.data, io.inner.length);
 }
 
-// Returns the index of the best altsetting that fits UDC limits, or -1 if none.
+// Returns desired_altsetting if it fits UDC limits, else the best altsetting that does, or -1 if none.
 // The desired_altsetting is returned directly if remapping is disabled or if it has no endpoints.
 static int find_best_compatible_altsetting(struct raw_gadget_interface *iface,
 					   int desired_interface,
@@ -279,6 +279,13 @@ static int find_best_compatible_altsetting(struct raw_gadget_interface *iface,
 			if (dev_maxp > alt_packet)
 				alt_packet = dev_maxp;
 		}
+
+		// The gadget only has one packet per microframe. Altsettings of
+		// cameras only differ in size, so another one may be better there.
+		if (fits && i == desired_altsetting &&
+		    !(alt->interface.bInterfaceClass == USB_CLASS_VIDEO &&
+		      (alts[i].endpoint[0].wMaxPacketSize & 0x1800)))
+			return i;
 
 		if (fits && alt_packet >= best_packet) {
 			best_packet = alt_packet;

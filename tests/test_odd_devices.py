@@ -15,6 +15,7 @@ from vusb import HID_REPORT_DESC, REPO, claim, configured, find_device, read, re
 
 VID, PID = 0x1209, 0x0001  # pid.codes test VID
 ISOCHRONOUS, BULK, INTERRUPT = 1, 2, 3
+VIDEO = 14
 
 
 def hid_interface(number, ep_address):
@@ -24,9 +25,9 @@ def hid_interface(number, ep_address):
             bytes([7, 5, ep_address, 3, 64, 0, 4])]
 
 
-def altsetting(number, *endpoints):
+def altsetting(number, *endpoints, interface_class=255):
     """An altsetting of interface 0, with endpoints (address, type, size)."""
-    return [bytes([9, 4, 0, number, len(endpoints), 255, 0, 0, 0]),
+    return [bytes([9, 4, 0, number, len(endpoints), interface_class, 0, 0, 0]),
             *(struct.pack("<BBBBHB", 7, 5, *endpoint, 4) for endpoint in endpoints)]
 
 
@@ -111,4 +112,33 @@ def test_refused_endpoint(pair, plug, start_proxy):
         assert error.value.errno == errno.EPIPE
         assert read(f"{pair.target_sysfs}:1.0/bAlternateSetting") == str(number)
         assert read_in(endpoint, 64, 2) == bytes([address] * 64)
+    usb.util.dispose_resources(dev)
+
+
+def test_remapped_altsettings(pair, plug, start_proxy):
+    """With --auto_remap_endpoints, the host gets the altsetting that it asks
+    for if the UDC can host it. UAS disks have two with endpoints, too."""
+    plug(*altsetting(0, (0x81, INTERRUPT, 64)), *altsetting(1, (0x81, INTERRUPT, 64)))
+    start_proxy(VID, PID, "--auto_remap_endpoints")
+    dev = find_device(pair.copy_bus, VID, PID)
+    claim(dev, 0)
+    for number in 1, 0:
+        dev.set_interface_altsetting(0, number)
+        assert read(f"{pair.target_sysfs}:1.0/bAlternateSetting") == str(number)
+    usb.util.dispose_resources(dev)
+
+
+def test_remapped_camera(pair, plug, start_proxy):
+    """With --auto_remap_endpoints, isochronous endpoints of the copy have one
+    packet per microframe. If a camera's host asks for an altsetting with more,
+    it gets another one. This camera has interrupt endpoints, because dummy_hcd
+    has no isochronous ones."""
+    plug(*altsetting(0, interface_class=VIDEO),
+         *altsetting(1, (0x81, INTERRUPT, 1 << 11 | 768), interface_class=VIDEO),
+         *altsetting(2, (0x81, INTERRUPT, 1024), interface_class=VIDEO))
+    start_proxy(VID, PID, "--auto_remap_endpoints")
+    dev = find_device(pair.copy_bus, VID, PID)
+    claim(dev, 0)
+    dev.set_interface_altsetting(0, 1)
+    assert read(f"{pair.target_sysfs}:1.0/bAlternateSetting") == "2"
     usb.util.dispose_resources(dev)
