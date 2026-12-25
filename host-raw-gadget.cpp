@@ -157,7 +157,7 @@ int usb_raw_ep_read(int fd, struct usb_raw_ep_io *io) {
 			// data overrun returns EOVERFLOW).
 			return rv;
 		}
-		else if (errno == EBUSY)
+		else if (errno == EBUSY || errno == EAGAIN || errno == EPIPE || errno == ECONNRESET)
 			return rv;
 		perror("ioctl(USB_RAW_IOCTL_EP_READ)");
 		exit(EXIT_FAILURE);
@@ -187,7 +187,7 @@ int usb_raw_ep_write(int fd, struct usb_raw_ep_io *io) {
 			// data overrun returns EOVERFLOW).
 			return rv;
 		}
-		else if (errno == EBUSY)
+		else if (errno == EBUSY || errno == EAGAIN || errno == EPIPE || errno == ECONNRESET)
 			return rv;
 		perror("ioctl(USB_RAW_IOCTL_EP_WRITE)");
 		exit(EXIT_FAILURE);

@@ -179,9 +179,10 @@ class Proxy:
     except the target's, unless hide_others=False: the copy has the target's
     VID:PID, and libusb must not open it. With wrapper=True, .proc is a shell
     script that runs the proxy, and that exits with status 130 if a SIGINT
-    reaches it too."""
+    reaches it too. preload is a library for LD_PRELOAD."""
 
-    def __init__(self, pair, vid, pid, args, log_path, hide_others=True, wrapper=False):
+    def __init__(self, pair, vid, pid, args, log_path, hide_others=True, wrapper=False,
+                 preload=None):
         self.pair = pair
         self.log_path = log_path
         hide = []
@@ -197,9 +198,11 @@ class Proxy:
                "stdbuf", "-oL", "-eL", PROXY,
                "--device", pair.copy_udc, "--driver", "dummy_udc",
                "--vendor_id", f"{vid:04x}", "--product_id", f"{pid:04x}", *args]
+        env = dict(os.environ, LD_PRELOAD=preload) if preload else None
         with open(log_path, "wb") as log:
             self.proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
                                          cwd=tempfile.gettempdir(),
+                                         env=env,
                                          start_new_session=True)
 
     def log(self):

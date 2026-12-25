@@ -664,6 +664,25 @@ void printData(struct usb_raw_transfer_io io, __u8 bEndpointAddress, std::string
 
 void noop_signal_handler(int) { }
 
+static std::atomic<bool> bus_suspended(false);
+
+// Call after an endpoint transfer failed. If it only came at a bad time, wait
+// until it can be repeated, and return true.
+static bool wait_to_retry() {
+	// EAGAIN: the bus is suspended (dwc2).
+	// Others: the host has cleared a halt (dwc3: EPIPE, or ECONNRESET before
+	// Linux 5.13; dwc2: EINPROGRESS).
+	if (errno != EAGAIN && errno != EPIPE && errno != ECONNRESET && errno != EINPROGRESS)
+		return false;
+
+	// Raw Gadget logs each refused transfer as a kernel error, so don't keep
+	// trying while the host sleeps.
+	do
+		usleep(10000);
+	while (bus_suspended);
+	return true;
+}
+
 void *ep_loop_write(void *arg) {
 	struct thread_info thread_info = *((struct thread_info*) arg);
 	int fd = thread_info.fd;
@@ -714,6 +733,13 @@ void *ep_loop_write(void *arg) {
 			if (rv < 0 && (errno == EXDEV || errno == ENODATA || errno == EOVERFLOW)) {
 				printf("EP%x(%s_%s): isochronous timing error on write (errno=%d), ignoring transfer\n",
 					ep.bEndpointAddress, transfer_type.c_str(), dir.c_str(), errno);
+				continue;
+			}
+			if (rv < 0 && wait_to_retry()) {
+				// Not sent, so it has to go before the others.
+				data_mutex->lock();
+				data_queue->push_front(io);
+				data_mutex->unlock();
 				continue;
 			}
 			if (rv < 0) {
@@ -933,6 +959,8 @@ void *ep_loop_read(void *arg) {
 						ep.bEndpointAddress, transfer_type.c_str(), dir.c_str(), errno);
 				continue;
 			}
+			if (rv < 0 && wait_to_retry())
+				continue;
 			if (rv < 0) {
 				perror("usb_raw_ep_read()");
 				exit(EXIT_FAILURE);
@@ -1082,6 +1110,7 @@ void ep0_loop(int fd) {
 
 		usb_raw_event_fetch(fd, (struct usb_raw_event *)&event);
 		log_event((struct usb_raw_event *)&event);
+		bus_suspended = event.inner.type == USB_RAW_EVENT_SUSPEND;
 
 		if (event.inner.length == 4294967295) {
 			printf("End for EP0, thread id(%d)\n", gettid());
