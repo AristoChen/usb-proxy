@@ -1,13 +1,15 @@
 """Targets that the test kernel's configfs can't make. raw_device.py serves
 their descriptors."""
 
+import os
 import struct
 import subprocess
 import sys
 
 import pytest
+import usb.util
 
-from vusb import HID_REPORT_DESC, REPO, configured, wait_for
+from vusb import HID_REPORT_DESC, REPO, claim, configured, find_device, wait_for
 
 VID, PID = 0x1209, 0x0001  # pid.codes test VID
 
@@ -46,3 +48,21 @@ def test_no_strings(plug, start_proxy):
     """A device doesn't need to have string descriptors."""
     plug(*hid_interface(0, 0x81))
     start_proxy(VID, PID)
+
+
+def test_interface_numbers(pair, plug, start_proxy):
+    """The interfaces are numbered 0 and 2. The proxy takes both from usbhid.
+    While a driver has one, the kernel refuses to set the configuration, and
+    requests to that interface fail."""
+    plug(*hid_interface(0, 0x81), *hid_interface(2, 0x82))
+    for number in 0, 2:
+        wait_for(lambda: os.path.exists(f"{pair.target_sysfs}:1.{number}/driver"),
+                 5, "usbhid to bind to the target")
+    proxy = start_proxy(VID, PID)
+    dev = find_device(pair.copy_bus, VID, PID)
+    for number in 0, 2:
+        claim(dev, number)
+        report = dev.ctrl_transfer(0x81, 6, 0x2200, number, 255)
+        assert bytes(report) == HID_REPORT_DESC, f"interface {number}"
+    assert "Error setting configuration" not in proxy.log()
+    usb.util.dispose_resources(dev)

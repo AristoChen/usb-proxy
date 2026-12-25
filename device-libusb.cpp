@@ -142,7 +142,8 @@ int connect_device(int vendor_id, int product_id) {
 		if (device_config_desc[i]->bConfigurationValue != config)
 			continue;
 		for (int j = 0; j < device_config_desc[i]->bNumInterfaces; j++)
-			libusb_detach_kernel_driver(dev_handle, j);
+			libusb_detach_kernel_driver(dev_handle,
+				device_config_desc[i]->interface[j].altsetting[0].bInterfaceNumber);
 	}
 
 	if (reset_device_before_proxy) {
@@ -198,6 +199,8 @@ void set_configuration(int configuration) {
 }
 
 void claim_interface(int interface) {
+	// The kernel binds its drivers again when the configuration changes.
+	libusb_detach_kernel_driver(dev_handle, interface);
 	int result = libusb_claim_interface(dev_handle, interface);
 	if (result != LIBUSB_SUCCESS) {
 		fprintf(stderr, "Error claiming interface(%d): %s\n",
