@@ -1,18 +1,20 @@
 """Targets that the test kernel's configfs can't make. raw_device.py serves
 their descriptors."""
 
+import errno
 import os
 import struct
 import subprocess
 import sys
 
 import pytest
+import usb.core
 import usb.util
 
-from vusb import HID_REPORT_DESC, REPO, claim, configured, find_device, read, wait_for
+from vusb import HID_REPORT_DESC, REPO, claim, configured, find_device, read, read_in, wait_for
 
 VID, PID = 0x1209, 0x0001  # pid.codes test VID
-ISOCHRONOUS, INTERRUPT = 1, 3
+ISOCHRONOUS, BULK, INTERRUPT = 1, 2, 3
 
 
 def hid_interface(number, ep_address):
@@ -86,4 +88,27 @@ def test_empty_endpoint(pair, plug, start_proxy):
     for number in 1, 0:
         dev.ctrl_transfer(0x01, 11, number, 0, timeout=5000)  # SET_INTERFACE
         assert read(f"{pair.target_sysfs}:1.0/bAlternateSetting") == str(number)
+    usb.util.dispose_resources(dev)
+
+
+def test_refused_endpoint(pair, plug, start_proxy):
+    """dummy_hcd has no isochronous endpoints. The other ones of altsetting 0
+    work, also when the host comes back to it. The host gets a stall when it
+    asks for altsetting 2, at once, although that has an idle endpoint, and
+    the altsetting that it has still works."""
+    plug(*altsetting(0, (0x02, ISOCHRONOUS, 64), (0x81, INTERRUPT, 64), (0x82, ISOCHRONOUS, 64)),
+         *altsetting(1, (0x83, INTERRUPT, 64)),
+         *altsetting(2, (0x84, BULK, 512), (0x85, ISOCHRONOUS, 64)))
+    start_proxy(VID, PID)
+    dev = find_device(pair.copy_bus, VID, PID)
+    claim(dev, 0)
+    for number, address in [(0, 0x81), (1, 0x83)] * 2:
+        dev.set_interface_altsetting(0, number)
+        endpoint = usb.util.find_descriptor(dev[0][(0, number)], bmAttributes=INTERRUPT)
+        assert read_in(endpoint, 64, 2) == bytes([address] * 64)
+        with pytest.raises(usb.core.USBError) as error:
+            dev.ctrl_transfer(0x01, 11, 2, 0, timeout=500)  # SET_INTERFACE
+        assert error.value.errno == errno.EPIPE
+        assert read(f"{pair.target_sysfs}:1.0/bAlternateSetting") == str(number)
+        assert read_in(endpoint, 64, 2) == bytes([address] * 64)
     usb.util.dispose_resources(dev)
