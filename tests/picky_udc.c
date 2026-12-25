@@ -6,11 +6,16 @@
  *   EPIPE, or ECONNRESET before Linux 5.13, and dwc2 with EINPROGRESS.
  *   usb-proxy doesn't see that request, so here it happens to the first
  *   transfers of each thread.
+ *
+ * With LATE_TRANSFERS set, it refuses nothing, but each transfer waits until its
+ * thread gets a signal. usb-proxy stops the thread with one, which comes too
+ * early then to interrupt the transfer.
  */
 #include <errno.h>
 #include <linux/usb/raw_gadget.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -37,9 +42,11 @@ int ioctl(int fd, unsigned long request, ...)
 	va_end(ap);
 
 	if (request == USB_RAW_IOCTL_EP_READ || request == USB_RAW_IOCTL_EP_WRITE) {
-		if (suspended)
+		if (getenv("LATE_TRANSFERS"))
+			pause();
+		else if (suspended)
 			return refuse(EAGAIN);
-		if (transfers < 3)
+		else if (transfers < 3)
 			return refuse(given_back[transfers++]);
 	}
 
