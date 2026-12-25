@@ -154,9 +154,9 @@ int connect_device(int vendor_id, int product_id) {
 		}
 	}
 
-	//check that device is responsive
-	unsigned char unused[4];
-	result = libusb_get_string_descriptor(dev_handle, 0, 0, unused, sizeof(unused));
+	//check that device is responsive, by a descriptor that every device has
+	unsigned char unused[LIBUSB_DT_DEVICE_SIZE];
+	result = libusb_get_descriptor(dev_handle, LIBUSB_DT_DEVICE, 0, unused, sizeof(unused));
 	if (result < 0) {
 		fprintf(stderr, "Device unresponsive: %s\n",
 				libusb_strerror((libusb_error)result));
