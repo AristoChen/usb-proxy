@@ -232,7 +232,7 @@ static void maybe_override_descriptor(struct usb_ctrlrequest *ctrl,
 				     (uint8_t *)io.data, io.inner.length);
 }
 
-// Returns the index of the best altsetting that fits UDC limits, or -1 if none.
+// Returns desired_altsetting if it fits UDC limits, else the best altsetting that does, or -1 if none.
 // The desired_altsetting is returned directly if remapping is disabled or if it has no endpoints.
 static int find_best_compatible_altsetting(struct raw_gadget_interface *iface,
 					   int desired_interface,
@@ -279,6 +279,13 @@ static int find_best_compatible_altsetting(struct raw_gadget_interface *iface,
 			if (dev_maxp > alt_packet)
 				alt_packet = dev_maxp;
 		}
+
+		// The gadget only has one packet per microframe. Altsettings of
+		// cameras only differ in size, so another one may be better there.
+		if (fits && i == desired_altsetting &&
+		    !(alt->interface.bInterfaceClass == USB_CLASS_VIDEO &&
+		      (alts[i].endpoint[0].wMaxPacketSize & 0x1800)))
+			return i;
 
 		if (fits && alt_packet >= best_packet) {
 			best_packet = alt_packet;
@@ -664,6 +671,25 @@ void printData(struct usb_raw_transfer_io io, __u8 bEndpointAddress, std::string
 
 void noop_signal_handler(int) { }
 
+static std::atomic<bool> bus_suspended(false);
+
+// Call after an endpoint transfer failed. If it only came at a bad time, wait
+// until it can be repeated, and return true.
+static bool wait_to_retry() {
+	// EAGAIN: the bus is suspended (dwc2).
+	// Others: the host has cleared a halt (dwc3: EPIPE, or ECONNRESET before
+	// Linux 5.13; dwc2: EINPROGRESS).
+	if (errno != EAGAIN && errno != EPIPE && errno != ECONNRESET && errno != EINPROGRESS)
+		return false;
+
+	// Raw Gadget logs each refused transfer as a kernel error, so don't keep
+	// trying while the host sleeps.
+	do
+		usleep(10000);
+	while (bus_suspended);
+	return true;
+}
+
 void *ep_loop_write(void *arg) {
 	struct thread_info thread_info = *((struct thread_info*) arg);
 	int fd = thread_info.fd;
@@ -677,10 +703,6 @@ void *ep_loop_write(void *arg) {
 
 	printf("Start writing thread for EP%02x, thread id(%d)\n",
 		ep.bEndpointAddress, gettid());
-
-	// Set a no-op handler for SIGUSR1. Sending this signal to the thread
-	// will thus interrupt a blocking ioctl call without other side-effects.
-	signal(SIGUSR1, noop_signal_handler);
 
 	// Check both per-endpoint flag (interface change) and global flag (device reset)
 	while (!*please_stop && !please_stop_eps) {
@@ -714,6 +736,13 @@ void *ep_loop_write(void *arg) {
 			if (rv < 0 && (errno == EXDEV || errno == ENODATA || errno == EOVERFLOW)) {
 				printf("EP%x(%s_%s): isochronous timing error on write (errno=%d), ignoring transfer\n",
 					ep.bEndpointAddress, transfer_type.c_str(), dir.c_str(), errno);
+				continue;
+			}
+			if (rv < 0 && wait_to_retry()) {
+				// Not sent, so it has to go before the others.
+				data_mutex->lock();
+				data_queue->push_front(io);
+				data_mutex->unlock();
 				continue;
 			}
 			if (rv < 0) {
@@ -774,10 +803,6 @@ void *ep_loop_read(void *arg) {
 
 	printf("Start reading thread for EP%02x, thread id(%d)\n",
 		ep.bEndpointAddress, gettid());
-
-	// Set a no-op handler for SIGUSR1. Sending this signal to the thread
-	// will thus interrupt a blocking ioctl call without other side-effects.
-	signal(SIGUSR1, noop_signal_handler);
 
 	// Check both per-endpoint flag (interface change) and global flag (device reset)
 	while (!*please_stop && !please_stop_eps) {
@@ -933,6 +958,8 @@ void *ep_loop_read(void *arg) {
 						ep.bEndpointAddress, transfer_type.c_str(), dir.c_str(), errno);
 				continue;
 			}
+			if (rv < 0 && wait_to_retry())
+				continue;
 			if (rv < 0) {
 				perror("usb_raw_ep_read()");
 				exit(EXIT_FAILURE);
@@ -958,14 +985,21 @@ void *ep_loop_read(void *arg) {
 	return NULL;
 }
 
-void process_eps(int fd, int config, int interface, int altsetting) {
+// Returns false if the UDC refused an endpoint.
+static bool enable_eps(int fd, int config, int interface, int altsetting) {
 	struct raw_gadget_altsetting *alt = &host_device_desc.configs[config]
 					.interfaces[interface].altsettings[altsetting];
+	bool all_enabled = true;
 
 	printf("Activating %d endpoints on interface %d\n", (int)alt->interface.bNumEndpoints, interface);
 
 	for (int i = 0; i < alt->interface.bNumEndpoints; i++) {
 		struct raw_gadget_endpoint *ep = &alt->endpoints[i];
+
+		// Raw Gadget refuses endpoints of size 0, and no data can go through
+		// them. Bluetooth adapters have some in altsetting 0.
+		if (!usb_endpoint_maxp(&ep->endpoint))
+			continue;
 
 		int addr = usb_endpoint_num(&ep->endpoint);
 		assert(addr != 0);
@@ -1003,6 +1037,27 @@ void process_eps(int fd, int config, int interface, int altsetting) {
 			ep->thread_info.dir.c_str(),
 			addr, ep->thread_info.ep_num);
 
+		if (ep->thread_info.ep_num < 0) {
+			printf("[Warning] The UDC refused endpoint 0x%02x (interface %d, alt %d)%s\n",
+				ep->device_bEndpointAddress, alt->interface.bInterfaceNumber,
+				alt->interface.bAlternateSetting,
+				auto_remap_endpoints ? "" : ", try --auto_remap_endpoints");
+			all_enabled = false;
+		}
+	}
+
+	return all_enabled;
+}
+
+void process_eps(int config, int interface, int altsetting) {
+	struct raw_gadget_altsetting *alt = &host_device_desc.configs[config]
+					.interfaces[interface].altsettings[altsetting];
+
+	for (int i = 0; i < alt->interface.bNumEndpoints; i++) {
+		struct raw_gadget_endpoint *ep = &alt->endpoints[i];
+		if (ep->thread_info.ep_num < 0)
+			continue;
+
 		if (verbose_level)
 			printf("Creating thread for EP%02x\n",
 				ep->thread_info.endpoint.bEndpointAddress);
@@ -1012,6 +1067,7 @@ void process_eps(int fd, int config, int interface, int altsetting) {
 			ep_loop_write, (void *)&ep->thread_info);
 	}
 
+	usleep(10000); // Give threads time to spawn.
 	printf("process_eps done\n");
 }
 
@@ -1049,7 +1105,8 @@ void terminate_eps(int fd, int config, int interface, int altsetting) {
 	// Phase 3: Clean up resources after all threads have exited.
 	for (int i = 0; i < alt->interface.bNumEndpoints; i++) {
 		struct raw_gadget_endpoint *ep = &alt->endpoints[i];
-		usb_raw_ep_disable(fd, ep->thread_info.ep_num);
+		if (ep->thread_info.ep_num >= 0)
+			usb_raw_ep_disable(fd, ep->thread_info.ep_num);
 		ep->thread_info.ep_num = -1;
 
 		delete ep->thread_info.data_queue;
@@ -1064,6 +1121,12 @@ void terminate_eps(int fd, int config, int interface, int altsetting) {
 void ep0_loop(int fd) {
 	bool set_configuration_done_once = false;
 
+	// Set a no-op handler for SIGUSR1. Sending this signal to an endpoint
+	// thread will thus interrupt a blocking ioctl call without other
+	// side-effects. The threads can't set it, as they may be stopped
+	// before they have run.
+	signal(SIGUSR1, noop_signal_handler);
+
 	printf("Start for EP0, thread id(%d)\n", gettid());
 
 	if (verbose_level)
@@ -1076,6 +1139,7 @@ void ep0_loop(int fd) {
 
 		usb_raw_event_fetch(fd, (struct usb_raw_event *)&event);
 		log_event((struct usb_raw_event *)&event);
+		bus_suspended = event.inner.type == USB_RAW_EVENT_SUSPEND;
 
 		if (event.inner.length == 4294967295) {
 			printf("End for EP0, thread id(%d)\n", gettid());
@@ -1243,8 +1307,8 @@ void ep0_loop(int fd) {
 					iface->current_altsetting = 0;
 					int interface_num = iface->altsettings[0].interface.bInterfaceNumber;
 					claim_interface(interface_num);
-					process_eps(fd, desired_config, i, 0);
-					usleep(10000); // Give threads time to spawn.
+					enable_eps(fd, desired_config, i, 0);
+					process_eps(desired_config, i, 0);
 				}
 
 				set_configuration_done_once = true;
@@ -1316,14 +1380,29 @@ void ep0_loop(int fd) {
 				}
 				else {
 					printf("Changing interface/altsetting\n");
-					terminate_eps(fd, host_device_desc.current_config,
-						desired_interface, iface->current_altsetting);
+					int current_config = host_device_desc.current_config;
+					terminate_eps(fd, current_config, desired_interface,
+							iface->current_altsetting);
+
+					// As after SET_CONFIGURATION, altsetting 0 works without
+					// the endpoints that the UDC refuses.
+					if (!enable_eps(fd, current_config, desired_interface, effective_altsetting) &&
+					    alt->interface.bAlternateSetting != 0) {
+						// After a stall, the old altsetting is still the current one.
+						terminate_eps(fd, current_config, desired_interface,
+								effective_altsetting);
+						enable_eps(fd, current_config, desired_interface,
+								iface->current_altsetting);
+						process_eps(current_config, desired_interface,
+								iface->current_altsetting);
+						usb_raw_ep0_stall(fd);
+						continue;
+					}
+
 					set_interface_alt_setting(alt->interface.bInterfaceNumber,
 						alt->interface.bAlternateSetting);
-					process_eps(fd, host_device_desc.current_config,
-						desired_interface, effective_altsetting);
 					iface->current_altsetting = effective_altsetting;
-					usleep(10000); // Give threads time to spawn.
+					process_eps(current_config, desired_interface, effective_altsetting);
 				}
 
 				// Ack request after spawning endpoint threads.

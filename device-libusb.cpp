@@ -142,7 +142,8 @@ int connect_device(int vendor_id, int product_id) {
 		if (device_config_desc[i]->bConfigurationValue != config)
 			continue;
 		for (int j = 0; j < device_config_desc[i]->bNumInterfaces; j++)
-			libusb_detach_kernel_driver(dev_handle, j);
+			libusb_detach_kernel_driver(dev_handle,
+				device_config_desc[i]->interface[j].altsetting[0].bInterfaceNumber);
 	}
 
 	if (reset_device_before_proxy) {
@@ -154,9 +155,9 @@ int connect_device(int vendor_id, int product_id) {
 		}
 	}
 
-	//check that device is responsive
-	unsigned char unused[4];
-	result = libusb_get_string_descriptor(dev_handle, 0, 0, unused, sizeof(unused));
+	//check that device is responsive, by a descriptor that every device has
+	unsigned char unused[LIBUSB_DT_DEVICE_SIZE];
+	result = libusb_get_descriptor(dev_handle, LIBUSB_DT_DEVICE, 0, unused, sizeof(unused));
 	if (result < 0) {
 		fprintf(stderr, "Device unresponsive: %s\n",
 				libusb_strerror((libusb_error)result));
@@ -198,6 +199,8 @@ void set_configuration(int configuration) {
 }
 
 void claim_interface(int interface) {
+	// The kernel binds its drivers again when the configuration changes.
+	libusb_detach_kernel_driver(dev_handle, interface);
 	int result = libusb_claim_interface(dev_handle, interface);
 	if (result != LIBUSB_SUCCESS) {
 		fprintf(stderr, "Error claiming interface(%d): %s\n",

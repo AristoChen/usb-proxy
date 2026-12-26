@@ -6,8 +6,10 @@ import time
 
 import pytest
 import usb.core
+import usb.util
 
-from vusb import HID_PID, HID_VID, pattern, read_in, read_packets
+from vusb import (HID_PID, HID_REPORT_DESC, HID_VID, char_dev, open_copy, pattern, read_in,
+                  read_packets, write)
 
 PROMPT = 1.0  # seconds; data normally gets through in a few milliseconds
 MAXP = 64
@@ -67,3 +69,21 @@ def test_interrupt_in_report(hid):
     report = pattern(MAXP, seed=9)
     os.write(hid.wfd, report)
     assert read_in(hid.ep_in, MAXP, PROMPT) == report
+
+
+def test_second_configuration(pair, make_gadget, start_proxy):
+    """The HID function is in configuration 2. When the host switches to it,
+    so does the proxy on the target, and there usbhid binds to it first."""
+    gadget = make_gadget(HID_VID, HID_PID, "HID in configuration 2")
+    gadget.function("Loopback.0")
+    func = gadget.function("hid.usb0", 2, protocol="0", subclass="0", report_length="64",
+                           report_desc=HID_REPORT_DESC)
+    pair.plug(gadget)
+    start_proxy(HID_VID, HID_PID)
+    for config in "1", "2":
+        write(f"{pair.copy_sysfs}/bConfigurationValue", config)
+    hid = open_copy(pair.copy_bus, HID_VID, HID_PID)
+    report = pattern(MAXP, seed=3)
+    write(char_dev(func), report)
+    assert read_in(hid.ep_in, MAXP, PROMPT) == report
+    usb.util.dispose_resources(hid.dev)

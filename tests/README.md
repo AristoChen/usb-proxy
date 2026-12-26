@@ -80,7 +80,7 @@ have. Instead of `python3-pytest` and `python3-usb`, a venv works: set
 usb-proxy with Lua and the Lua injection test runs too.
 
 The guest's root is the host's `/`, shared read-only over 9p, so it runs the
-host's own python3, pytest, pyusb, `ip`, `ping` and udevd. Its `/tmp` is a
+host's own python3, pytest, pyusb, `cc`, `ip`, `ping` and udevd. Its `/tmp` is a
 tmpfs. Results go to a writable share, `tests/vm/results/`, which each run
 empties first:
 
@@ -122,7 +122,9 @@ way.
 |---|---|
 | `test_descriptors.py` | The copy has the target's device and configuration descriptors and strings, for the HID device and for a composite one (HID, NCM, mass storage). The composite one turns on WebUSB, so it also has a BOS, and the copy must have the same one. On a kernel whose configfs lacks WebUSB, neither device has a BOS, and the test only checks that the copy has none either. The JUnit property `composite_bos_coverage` says which of the two ran. |
 | `test_control.py` | Control transfers of 4096 bytes get through both ways. An OUT request with a longer data stage, up to 65535 bytes, gets a stall, because neither usb-proxy's ep0 buffer nor libusb can take it, and so does a request for a configuration, interface or altsetting that the descriptors don't have. An IN request without data gets through. Ep0 works after each of these, and after the host takes a request back or resets the copy while the proxy handles it. |
-| `test_interrupt.py` | Interrupt OUT sends of 32, 100, 64, 16, 128 and 8 bytes reach the device within 1 s as the same packets. An idle interrupt IN endpoint yields no packets for 4 s. A 64-byte IN report arrives intact. |
+| `test_odd_devices.py` | Targets that the test kernel's configfs can't make, served by `raw_device.py` through raw-gadget. A device without string descriptors works, and so does one with a gap in its interface numbers, or with an isochronous endpoint of size 0. When the UDC refuses an endpoint of altsetting 0, the others work. When the host asks for another altsetting with such an endpoint, it gets a stall at once, and the one that it has still works. All this about endpoints also holds with `--auto_remap_endpoints`, which does not replace an altsetting that the UDC can host, but one of a camera that needs several packets per microframe. It gives each of 30 endpoints its own address, and those that fit nowhere take no place from the others. |
+| `test_interrupt.py` | Interrupt OUT sends of 32, 100, 64, 16, 128 and 8 bytes reach the device within 1 s as the same packets. An idle interrupt IN endpoint yields no packets for 4 s. A 64-byte IN report arrives intact, also if the HID function is in a second configuration and the host switches to it. |
+| `test_picky_udc.py` | `picky_udc.c`, preloaded into the proxy, makes dummy_hcd refuse what other UDCs do. The proxy repeats a transfer that the UDC gives back when the host clears a halt. Reports that the device sends while the host sleeps arrive after it wakes up, and few transfers are tried meanwhile. The copy also works after a host that slept resets it. |
 | `test_exit.py` | One SIGINT, or one SIGTERM, stops the proxy within 5 s with status 0, also while it injects. One SIGINT stops a proxy that still waits for its device. Unplugging the target ends the proxy with status 0, but not a script that runs it. So does a reset after which the target comes back as a new device. The proxy goes on when another device with the target's VID:PID leaves (skipped without udevd). After a replug, a new proxy brings the device back. |
 | `test_bulk.py` | An f_loopback target echoes bulk transfers of 100 bytes to 64 KiB intact, including ones that end on a full packet, with and without a ZLP. When the target takes no data for 8 s, the host is held back, and no packet is lost, repeated or reordered. The host can switch between configurations with one and two interfaces, and each interface then echoes. |
 | `test_mass_storage.py` | O_DIRECT writes of 512 B, 4 KiB, 8 KiB and 64 KiB through usb-storage reach the target's backing file, and O_DIRECT reads return them. |
@@ -143,8 +145,8 @@ and its copy:
 - `bMaxPacketSize0` is raised to 64 (`bmaxpacketsize0_must_greater_than_64`,
   on by default). dummy_udc's ep0 is always 64, so the tests can't see it.
 
-`--auto_remap_endpoints` rewrites more, but it is off by default and not
-tested.
+`--auto_remap_endpoints` rewrites more, but it is off by default, and only
+`test_odd_devices.py` uses it.
 
 ### Expected failures
 
@@ -194,4 +196,5 @@ including `/tmp`.
 - Isochronous transfers: dummy_hcd fails every isochronous URB.
 - Real polling timing: dummy_hcd ignores `bInterval` for interrupt
   endpoints.
-- Controller quirks (dwc2, musb): dummy_hcd doesn't have them.
+- Controller quirks (dwc2, musb): dummy_hcd doesn't have them, and
+  `picky_udc.c` adds only a few.
