@@ -1071,6 +1071,18 @@ void process_eps(int config, int interface, int altsetting) {
 	printf("process_eps done\n");
 }
 
+// Repeats the signal, because one that comes just before ioctl() interrupts
+// nothing.
+static int stop_thread(pthread_t thread) {
+	int rv;
+
+	while ((rv = pthread_tryjoin_np(thread, NULL)) == EBUSY) {
+		pthread_kill(thread, SIGUSR1);
+		usleep(1000);
+	}
+	return rv;
+}
+
 void terminate_eps(int fd, int config, int interface, int altsetting) {
 	struct raw_gadget_altsetting *alt = &host_device_desc.configs[config]
 					.interfaces[interface].altsettings[altsetting];
@@ -1094,9 +1106,9 @@ void terminate_eps(int fd, int config, int interface, int altsetting) {
 	// Phase 2: Wait for all threads to exit.
 	for (int i = 0; i < alt->interface.bNumEndpoints; i++) {
 		struct raw_gadget_endpoint *ep = &alt->endpoints[i];
-		if (ep->thread_read && pthread_join(ep->thread_read, NULL))
+		if (ep->thread_read && stop_thread(ep->thread_read))
 			fprintf(stderr, "Error join thread_read\n");
-		if (ep->thread_write && pthread_join(ep->thread_write, NULL))
+		if (ep->thread_write && stop_thread(ep->thread_write))
 			fprintf(stderr, "Error join thread_write\n");
 		ep->thread_read = 0;
 		ep->thread_write = 0;
