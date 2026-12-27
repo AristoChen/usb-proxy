@@ -82,3 +82,12 @@ def test_host_resets_after_sleep(pair, hid_target, start_proxy, open_hid, picky_
     wait_for(lambda: SUSPENDED in proxy.log(), 5, "a report to be refused")
     hid.dev.reset()
     check_reports(hid, send_reports(hid, seed=4))
+
+
+def test_transfer_after_signal(pair, hid_target, start_proxy, picky_udc, monkeypatch):
+    """The proxy also stops a thread that only starts its transfer after the
+    signal to stop."""
+    monkeypatch.setenv("LATE_TRANSFERS", "1")
+    start_proxy(HID_VID, HID_PID, preload=picky_udc)
+    dev = find_device(pair.copy_bus, HID_VID, HID_PID)
+    dev.ctrl_transfer(0x00, 9, 1, 0, timeout=4000)  # SET_CONFIGURATION
