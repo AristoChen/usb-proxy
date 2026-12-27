@@ -1268,6 +1268,12 @@ void ep0_loop(int fd) {
 				if (verbose_level >= 2)
 					printData(io, 0x00, "control", "in");
 
+				// A reply shorter than wLength must end on a short packet.
+				// This makes the UDC add an empty one if the last one is full.
+				// A reply without data is a short packet already.
+				if (io.inner.length && io.inner.length < event.ctrl.wLength)
+					io.inner.flags = USB_RAW_IO_FLAGS_ZERO;
+
 				rv = usb_raw_ep0_write(fd, (struct usb_raw_ep_io *)&io);
 				if (rv < 0)
 					printf("ep0: ack failed: %d\n", rv);

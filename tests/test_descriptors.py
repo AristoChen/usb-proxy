@@ -4,10 +4,7 @@ where usb-proxy changes them on purpose (see expected_copy())."""
 import glob
 import os
 
-import pytest
-import usb.core
-
-from vusb import HID_PID, HID_REPORT_DESC, HID_VID, find_device, read, write
+from vusb import HID_PID, HID_REPORT_DESC, HID_VID, find_device, read, wait_for, write
 
 COMPOSITE_VID, COMPOSITE_PID = 0x1209, 0x0006  # pid.codes test VID
 STRING_VID, STRING_PID = 0x1209, 0x0007
@@ -101,20 +98,23 @@ def test_composite_descriptors(pair, make_gadget, start_proxy, record_testsuite_
     check_copy(pair)
 
 
-@pytest.mark.xfail(strict=True, raises=usb.core.USBTimeoutError, reason=(
-    "known bug: usb-proxy never sets USB_RAW_IO_FLAGS_ZERO on ep0 replies, so a "
-    "reply shorter than wLength that ends on a full 64-byte packet gets no ZLP and "
-    "the host waits for its timeout, 5 s per such string at enumeration (f_ncm's "
-    "\"CDC Network Control Model (NCM)\" is one)"))
 def test_string_of_whole_packets(pair, make_gadget, start_proxy):
     """A 64-byte string descriptor, asked for with wLength 255 as hosts do,
-    arrives promptly."""
+    arrives promptly. Asked for with wLength 64, it gets no empty packet after
+    it."""
     product = "A product name of 31 characters"  # 2 + 2 * 31 = 64 bytes
     gadget = make_gadget(STRING_VID, STRING_PID, product)
     gadget.function("hid.usb0", protocol="0", subclass="0", report_length="64",
                     report_desc=HID_REPORT_DESC)
     pair.plug(gadget)
-    start_proxy(STRING_VID, STRING_PID)
+    proxy = start_proxy(STRING_VID, STRING_PID)
     dev = find_device(pair.copy_bus, STRING_VID, STRING_PID)
-    descriptor = dev.ctrl_transfer(0x80, 6, 0x0300 | dev.iProduct, 0x0409, 255, timeout=1000)
-    assert bytes(descriptor[2:]).decode("utf-16-le") == product
+    done = "ep0: transferred 64 bytes (in)"
+    answers = proxy.log().count(done)
+    for length in (64, 255):
+        descriptor = dev.ctrl_transfer(0x80, 6, 0x0300 | dev.iProduct, 0x0409, length, timeout=1000)
+        assert bytes(descriptor[2:]).decode("utf-16-le") == product
+        # While the UDC still has an empty packet to send, the proxy's
+        # transfer goes on.
+        answers += 1
+        wait_for(lambda: proxy.log().count(done) >= answers, 1, "the proxy's transfer to end")
