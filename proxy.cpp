@@ -801,6 +801,14 @@ void *ep_loop_read(void *arg) {
 	std::mutex *data_mutex = thread_info.data_mutex;
 	std::atomic<bool> *please_stop = thread_info.please_stop;
 
+	// If a device reports on every poll, the IN queue never gets shorter, and
+	// each report that waits in it makes all later ones late. So it holds at
+	// most 4 ms of interrupt reports, and at least one: the host polls the
+	// copy, which runs at high speed, every 2^(bInterval-1) microframes.
+	size_t in_queue_limit = 32;
+	if (usb_endpoint_xfer_int(&ep) && ep.bInterval)
+		in_queue_limit = 32 >> std::min(ep.bInterval - 1, 5);
+
 	printf("Start reading thread for EP%02x, thread id(%d)\n",
 		ep.bEndpointAddress, gettid());
 
@@ -811,7 +819,7 @@ void *ep_loop_read(void *arg) {
 
 		if (ep.bEndpointAddress & USB_DIR_IN) {
 			data_mutex->lock();
-			bool queue_full = data_queue->size() >= 32;
+			bool queue_full = data_queue->size() >= in_queue_limit;
 			data_mutex->unlock();
 			if (queue_full) {
 				usleep(200);
