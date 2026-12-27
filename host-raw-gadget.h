@@ -31,6 +31,8 @@ struct usb_raw_event {
 	__u8		data[0];
 };
 
+#define USB_RAW_IO_FLAGS_ZERO	0x0001
+
 struct usb_raw_ep_io {
 	__u16		ep;
 	__u16		flags;
