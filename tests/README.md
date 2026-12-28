@@ -130,7 +130,7 @@ way.
 | `test_mass_storage.py` | O_DIRECT writes of 512 B, 4 KiB, 8 KiB and 64 KiB through usb-storage reach the target's backing file, and O_DIRECT reads return them. |
 | `test_network.py` | NCM and ECM, each end of the link in its own network namespace: the host driver's switch to altsetting 1 goes through, pings of 56, 982 and 1472 bytes get through, 4 MiB each way over TCP arrive with the right SHA-256, and the link works again after the host driver is unbound and bound. |
 | `test_injection.py` | The README's injection examples on a boot mouse: pattern replacement, operations, rule order, and a Lua script (skipped if usb-proxy was built without Lua). |
-| `test_full_speed.py` | A full-speed target: its copy runs at high speed, and interrupt data gets through both ways. |
+| `test_full_speed.py` | A full-speed target: its copy runs at high speed, and interrupt data gets through both ways. The `bInterval` of its interrupt endpoints, and of a low-speed target's, is converted for the copy from 7 on: 10 ms becomes 7, which is 8 ms at high speed, and 5 stays. |
 | `test_usbtest.py` | The kernel's usbtest driver against a SourceSink target (0525:a4a0): bulk writes and reads, scatter-gather, chapter 9 requests, queued control requests, halt, and control writes and reads. Skipped only if the kernel has no usbtest driver; if the driver doesn't bind to the copy, the test fails. |
 | `test_reconnect.py` | The host side disconnects the copy and connects it again (`soft_connect` on its UDC) while the proxy runs; afterwards data gets through both ways. |
 
@@ -139,24 +139,20 @@ way.
 `test_descriptors.py` allows exactly these differences between the target
 and its copy:
 
-- The copy always runs at high speed. Its descriptors stay the target's, so
-  the copy of a full-speed device keeps full-speed values (see the bInterval
-  bug below).
+- The copy always runs at high speed, so a `bInterval` of 7 or more of a
+  full-speed or low-speed device's interrupt endpoints is converted. The
+  rest of its descriptors stays the target's.
 - `bMaxPacketSize0` is raised to 64 (`bmaxpacketsize0_must_greater_than_64`,
   on by default). dummy_udc's ep0 is always 64, so the tests can't see it.
 
 `--auto_remap_endpoints` rewrites more, but it is off by default, and only
-`test_odd_devices.py` uses it.
+`test_odd_devices.py` and `test_full_speed.py` use it.
 
 ### Expected failures
 
 Known usb-proxy bugs are marked `xfail(strict=True)`: once one is fixed,
 the test passes unexpectedly, which fails the run until the marker is
-removed.
-
-| Tests | Bug |
-|---|---|
-| `test_full_speed.py::test_interrupt_interval` | usb-proxy converts `bInterval` from full to high speed only for isochronous endpoints, so the host polls a full-speed device's interrupt endpoints 2^(bInterval-1) microframes apart: 64 ms instead of f_hid's 10 ms. |
+removed. At present there is none.
 
 usbtest ends every bulk OUT transfer with a ZLP, so `test_usbtest.py`
 doesn't cover transfers that end on a full packet; `test_bulk.py` does.

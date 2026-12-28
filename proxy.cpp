@@ -24,6 +24,7 @@ extern "C" {
 #define UVC_PROBE_MAX_PAYLOAD_OFFSET	22
 
 extern bool auto_remap_endpoints;
+extern enum usb_device_speed device_speed;
 
 static uint16_t find_udc_maxpacket_for_interface(uint8_t interface_number)
 {
@@ -216,11 +217,38 @@ static void rewrite_descriptor_addresses(uint8_t descriptor_type, uint8_t descri
 	}
 }
 
+// A host polls an interrupt endpoint of a full-speed or low-speed device every
+// bInterval ms, and one of the high-speed gadget every 2^(bInterval-1) * 125 us.
+// Below 7, the same number means a shorter period there, so that the host takes
+// the reports sooner, and it stays. From 7 on, returns the bInterval of the
+// longest period that is not longer than ms, which is what a host makes of it
+// for a full-speed device.
+uint8_t high_speed_interval(uint8_t ms)
+{
+	return ms < 7 ? ms : 32 - __builtin_clz(ms * 8);
+}
+
+// Give the host the bInterval that setup_host_usb_desc() gave the gadget's
+// interrupt endpoints.
+static void convert_descriptor_intervals(uint8_t *data, size_t length)
+{
+	size_t offset = 0;
+	while (offset + 2 <= length) {
+		uint8_t dlen = data[offset];
+		if (!dlen || offset + dlen > length)
+			break;
+
+		if (data[offset + 1] == USB_DT_ENDPOINT && dlen >= USB_DT_ENDPOINT_SIZE &&
+		    (data[offset + 3] & USB_ENDPOINT_XFERTYPE_MASK) == USB_ENDPOINT_XFER_INT)
+			data[offset + 6] = high_speed_interval(data[offset + 6]);
+
+		offset += dlen;
+	}
+}
+
 static void maybe_override_descriptor(struct usb_ctrlrequest *ctrl,
 				      struct usb_raw_transfer_io &io)
 {
-	if (!auto_remap_endpoints)
-		return;
 	if ((ctrl->bRequestType & USB_TYPE_MASK) != USB_TYPE_STANDARD)
 		return;
 	if (ctrl->bRequest != USB_REQ_GET_DESCRIPTOR)
@@ -228,8 +256,12 @@ static void maybe_override_descriptor(struct usb_ctrlrequest *ctrl,
 
 	uint8_t descriptor_type = ctrl->wValue >> 8;
 	uint8_t descriptor_index = ctrl->wValue & 0xff;
-	rewrite_descriptor_addresses(descriptor_type, descriptor_index,
-				     (uint8_t *)io.data, io.inner.length);
+	// With remapping, the bInterval comes from the gadget's endpoints too.
+	if (auto_remap_endpoints)
+		rewrite_descriptor_addresses(descriptor_type, descriptor_index,
+					     (uint8_t *)io.data, io.inner.length);
+	else if (device_speed < USB_SPEED_HIGH && descriptor_type == USB_DT_CONFIG)
+		convert_descriptor_intervals((uint8_t *)io.data, io.inner.length);
 }
 
 // Returns desired_altsetting if it fits UDC limits, else the best altsetting that does, or -1 if none.

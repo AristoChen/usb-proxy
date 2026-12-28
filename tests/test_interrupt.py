@@ -79,7 +79,7 @@ def test_interrupt_in_backlog(start_proxy, open_hid, queued):
     in the proxy makes all later ones late. The proxy queues what the host
     polls for in 4 ms, and at least one report: four for the high-speed
     target (bInterval 4, 1 ms), one for the full-speed one (bInterval 10,
-    which is 64 ms on the copy). The queue used to take 32."""
+    which is 7 on the copy, 8 ms). The queue used to take 32."""
     proxy = start_proxy(HID_VID, HID_PID, "-v")
     hid = open_hid()
     os.set_blocking(hid.wfd, False)
