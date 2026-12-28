@@ -434,6 +434,16 @@ int setup_host_usb_desc() {
 							fs_interval, hs_interval);
 						temp_endpoint.bInterval = hs_interval;
 					}
+					// The bInterval of an interrupt endpoint counts ms too, also on
+					// a low-speed device. See high_speed_interval().
+					if (device_speed < USB_SPEED_HIGH &&
+					    usb_endpoint_xfer_int(&temp_endpoint)) {
+						uint8_t hs_interval = high_speed_interval(temp_endpoint.bInterval);
+						if (hs_interval != temp_endpoint.bInterval)
+							printf("Converting interrupt bInterval %d (ms) -> %d (HS 125us)\n",
+								temp_endpoint.bInterval, hs_interval);
+						temp_endpoint.bInterval = hs_interval;
+					}
 
 					temp_endpoints[l].endpoint = temp_endpoint;
 					temp_endpoints[l].device_bEndpointAddress = temp_endpoint.bEndpointAddress;

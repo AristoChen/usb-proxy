@@ -18,8 +18,10 @@ def expected_copy(descriptors):
 
     - bMaxPacketSize0 is raised to 64 (bmaxpacketsize0_must_greater_than_64,
       on by default). dummy_udc's ep0 is always 64, so it shows no change.
-    - The copy always runs at high speed. Its descriptors stay the target's;
-      test_full_speed.py covers what that means for a full-speed target.
+    - The copy always runs at high speed, so a bInterval of 7 or more of a
+      full-speed or low-speed target's interrupt endpoints is converted.
+      The targets here are high speed and show no change;
+      test_full_speed.py checks the conversion.
     """
     blob = bytearray(descriptors)
     blob[7] = max(blob[7], 64)

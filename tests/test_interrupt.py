@@ -71,6 +71,35 @@ def test_interrupt_in_report(hid):
     assert read_in(hid.ep_in, MAXP, PROMPT) == report
 
 
+@pytest.mark.parametrize("hid_target, queued", [(None, 4), ("full-speed", 1)],
+                         indirect=["hid_target"], ids=["high-speed", "full-speed"])
+def test_interrupt_in_backlog(start_proxy, open_hid, queued):
+    """While the host does not poll, the proxy reads only a few reports from
+    the device. If the device has one for every poll, each report that waits
+    in the proxy makes all later ones late. The proxy queues what the host
+    polls for in 4 ms, and at least one report: four for the high-speed
+    target (bInterval 4, 1 ms), one for the full-speed one (bInterval 10,
+    which is 7 on the copy, 8 ms). The queue used to take 32."""
+    proxy = start_proxy(HID_VID, HID_PID, "-v")
+    hid = open_hid()
+    os.set_blocking(hid.wfd, False)
+    sent = []
+    quiet = time.monotonic() + PROMPT
+    while time.monotonic() < quiet:
+        report = pattern(32, seed=len(sent))  # f_hid adds a ZLP to a full packet
+        try:
+            os.write(hid.wfd, report)
+        except BlockingIOError:  # the target still holds the last one
+            time.sleep(0.01)
+            continue
+        sent.append(report)
+        quiet = time.monotonic() + PROMPT
+    # Two more are on their way to the host: dummy_hcd takes one packet into
+    # its FIFO at once, and the proxy tries to send the next one.
+    assert proxy.log().count("enqueued 32 bytes") == queued + 2
+    assert [read_in(hid.ep_in, MAXP, PROMPT) for _ in sent] == sent
+
+
 def test_second_configuration(pair, make_gadget, start_proxy):
     """The HID function is in configuration 2. When the host switches to it,
     so does the proxy on the target, and there usbhid binds to it first."""
