@@ -48,18 +48,36 @@ static bool copy_below_high_speed()
 	return speed == "full-speed" || speed == "low-speed";
 }
 
-// The bInterval of an endpoint of the copy. Only that of a slow device on a
-// high-speed copy differs from the device's.
+// The bInterval of an endpoint of the copy.
 static uint8_t copy_interval(const struct usb_endpoint_descriptor *ep)
 {
-	if (device_speed >= USB_SPEED_HIGH || copy_below_high_speed())
-		return ep->bInterval;
-	if (usb_endpoint_xfer_int(ep))
-		return high_speed_interval(ep->bInterval);
-	// 2^(bInterval-1) frames of 1 ms are 2^(bInterval+2) microframes.
-	if (usb_endpoint_xfer_isoc(ep))
-		return std::min(std::max<int>(ep->bInterval, 1) + 3, 16);
-	return ep->bInterval;
+	bool slow_device = device_speed < USB_SPEED_HIGH;
+	bool slow_copy = copy_below_high_speed();
+	int interval = ep->bInterval;
+
+	if (slow_device && !slow_copy) {
+		if (usb_endpoint_xfer_int(ep))
+			interval = high_speed_interval(interval);
+		// 2^(bInterval-1) frames of 1 ms are 2^(bInterval+2) microframes.
+		if (usb_endpoint_xfer_isoc(ep))
+			interval = std::min(std::max(interval, 1) + 3, 16);
+	}
+	if (!usb_endpoint_xfer_int(ep) || !usb_endpoint_dir_in(ep) || !ep->bInterval)
+		return interval;
+
+	// A report that the proxy has read waits for the next poll of the host.
+	// If the host polled only as often as the device has reports, each report
+	// that had to wait would make all later ones late. So the host polls the
+	// copy at least twice as often as this machine polls the device, which is
+	// every 2^period microframes: Linux rounds ms down to a power of two, and
+	// it reads a bInterval above 16, which is not valid at high speed, as ms.
+	// 128 ms is the most that a copy below high speed can say in a byte, for
+	// a high-speed device with a long period behind a full-speed link.
+	bool ms = slow_device || ep->bInterval > 16;
+	int period = ms ? 34 - __builtin_clz(ep->bInterval) : ep->bInterval - 1;
+	if (slow_copy)
+		return 1 << std::min(std::max(period - 4, 0), 7);
+	return std::max(std::min(interval, period), 1);
 }
 
 static uint16_t find_udc_maxpacket_for_interface(uint8_t interface_number)
@@ -1077,7 +1095,7 @@ static bool enable_eps(int fd, int config, int interface, int altsetting) {
 		ep->thread_info.endpoint = ep->endpoint;
 		ep->thread_info.endpoint.bInterval = copy_interval(&ep->endpoint);
 		if (ep->thread_info.endpoint.bInterval != ep->endpoint.bInterval)
-			printf("Converting bInterval %d -> %d for the high-speed copy\n",
+			printf("Converting bInterval %d -> %d for the copy\n",
 				ep->endpoint.bInterval, ep->thread_info.endpoint.bInterval);
 		ep->thread_info.device_bEndpointAddress = ep->device_bEndpointAddress;
 		ep->thread_info.data_queue = new std::deque<usb_raw_transfer_io>;

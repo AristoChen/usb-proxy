@@ -108,6 +108,12 @@ Usage:
   often as the device asks for: 10 (ms) becomes 7 (8 ms at high speed). A smaller value stays, because it
   already means 4 ms or less at high speed. The `bInterval` of an isochronous endpoint is converted to the
   same period.
+- The host polls an interrupt IN endpoint at least twice as often as `usb-proxy` polls the device's. A
+  report that had to wait in `usb-proxy` for the next poll would otherwise make all later ones late. So the
+  `bInterval` that the host sees is smaller than the device's. At high speed it is one less: 4, which is
+  1 ms, becomes 3. At full speed it is half of the period at which Linux polls the device: 10, which is
+  polled every 8 ms, becomes 4. A `bInterval` of 1 stays. If the UDC can't run at full speed, the converted
+  value gets smaller only where it has to: 10 becomes 6 (4 ms), and 4 stays, because it already means 1 ms.
 - If the UDC refuses an endpoint of the device, `usb-proxy` prints a warning and goes on without it. The host
   gets an error when it switches to an altsetting with such an endpoint. For an endpoint of altsetting 0, the
   host is not told. Its driver may then reset the device again and again, as Linux does for a keyboard.

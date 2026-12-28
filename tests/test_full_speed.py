@@ -1,7 +1,8 @@
 """Full-speed and low-speed targets: the 64-byte HID device from PR #37,
 limited to that speed. usb-proxy serves their copies at full speed. If the
 UDC can't do that, which picky_udc.c simulates, it serves them at high
-speed with a converted bInterval."""
+speed with a converted bInterval. Either way, the host polls the copy's
+interrupt IN endpoint at least twice as often as the target's is polled."""
 
 import os
 
@@ -14,19 +15,16 @@ full_speed = pytest.mark.parametrize("hid_target", ["full-speed"], indirect=True
 # With remapping, the copy's endpoint descriptors come from usb-proxy's table
 # of the gadget's endpoints; without, from the target's own bytes.
 remap = pytest.mark.parametrize("options", [[], ["--auto_remap_endpoints"]], ids=["as-is", "remap"])
-SLOW_TARGETS = [("full-speed", "64", 5), ("full-speed", "64", 7), ("full-speed", "64", 10),
-                ("low-speed", "8", 10)]        # a low-speed packet holds at most 8 bytes
-
-
-def high_speed_interval(ms):
-    """A high-speed copy's bInterval for a full-speed or low-speed interrupt
-    endpoint polled every ms. Below 7, the same number means a shorter period
-    at high speed, and stays. From 7 on, it is the longest period
-    2**(bInterval-1) microframes that is not longer."""
-    return ms if ms < 7 else (8 * ms).bit_length()
-
-
-assert [high_speed_interval(ms) for ms in (1, 6, 7, 10, 16, 255)] == [1, 6, 6, 7, 8, 11]
+# The target's bInterval, and the copy's: of the IN endpoint at full speed, and
+# of the IN and of the OUT endpoint at high speed. Linux polls the target
+# every 1, 4, 4 and 8 ms here, because it rounds down to a power of two, and
+# the host of the copy is to poll every 1, 2, 2 and 4 ms. At high speed,
+# bInterval n means 2**(n-1) microframes of 125 us, so 5 is 2 ms and 6 is 4 ms.
+# A value below 7 stays there if it needs no change, like 1, which is 125 us.
+# The OUT endpoint gets the longest period that is not longer than the target's.
+SLOW_TARGETS = [("full-speed", "64", 1, 1, 1, 1), ("full-speed", "64", 5, 2, 5, 5),
+                ("full-speed", "64", 7, 2, 5, 6), ("full-speed", "64", 10, 4, 6, 7),
+                ("low-speed", "8", 10, 4, 6, 7)]  # a low-speed packet holds at most 8 bytes
 
 
 def speeds(pair):
@@ -66,34 +64,31 @@ def test_data(pair, hid_target, start_proxy, open_hid):
 
 
 @remap
-@pytest.mark.parametrize("speed, report_length, ms", SLOW_TARGETS[2:])
-def test_interrupt_interval(pair, make_gadget, start_proxy, options, speed, report_length, ms):
+@pytest.mark.parametrize("speed, report_length, ms, full, high, high_out", SLOW_TARGETS)
+def test_interrupt_interval(pair, make_gadget, start_proxy, options, speed, report_length, ms,
+                            full, high, high_out):
     """At full speed, bInterval counts ms, as on the target. Hardly any UDC
     can do low speed, so the copy of a low-speed target runs at full speed
     too."""
     plug_slow_hid(pair, make_gadget, speed, report_length, ms)
     start_proxy(HID_VID, HID_PID, *options)
     assert read(f"{pair.copy_sysfs}/speed") == "12"
-    for direction in "in", "out":
-        assert intervals(pair, direction) == [ms, ms]
+    assert intervals(pair, "in") == [ms, full]
+    assert intervals(pair, "out") == [ms, ms]
 
 
 @remap
-@pytest.mark.parametrize("speed, report_length, ms", SLOW_TARGETS)
+@pytest.mark.parametrize("speed, report_length, ms, full, high, high_out", SLOW_TARGETS)
 def test_interrupt_interval_at_high_speed(pair, make_gadget, start_proxy, picky_udc, monkeypatch,
-                                          options, speed, report_length, ms):
+                                          options, speed, report_length, ms, full, high, high_out):
     """The UDC runs at high speed, though it was asked for full speed. There,
     an unchanged bInterval 10 would mean 64 ms."""
     monkeypatch.setenv("FULL_SPEED", "ignore")
     plug_slow_hid(pair, make_gadget, speed, report_length, ms)
     start_proxy(HID_VID, HID_PID, *options, preload=picky_udc)
     assert read(f"{pair.copy_sysfs}/speed") == "480"
-    for direction in "in", "out":
-        target_interval, copy_interval = intervals(pair, direction)
-        assert target_interval == ms
-        assert copy_interval == high_speed_interval(ms), (
-            f"the target polls every {ms} ms; the copy's bInterval is "
-            f"{copy_interval}, {2 ** (copy_interval - 1) / 8:g} ms at high speed")
+    assert intervals(pair, "in") == [ms, high]
+    assert intervals(pair, "out") == [ms, high_out]
 
 
 @full_speed
@@ -105,5 +100,5 @@ def test_high_speed_udc(pair, hid_target, start_proxy, open_hid, picky_udc, monk
     proxy = start_proxy(HID_VID, HID_PID, preload=picky_udc)
     assert speeds(pair) == ("12", "480")
     assert ("trying high speed" in proxy.log()) == (answer == "refuse")
-    assert intervals(pair, "in") == [10, 7]
+    assert intervals(pair, "in") == [10, 6]
     check_data(open_hid())

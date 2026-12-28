@@ -71,17 +71,21 @@ def test_interrupt_in_report(hid):
     assert read_in(hid.ep_in, MAXP, PROMPT) == report
 
 
-@pytest.mark.parametrize("hid_target, queued", [(None, 4), ("full-speed", 1),
-                                                (("full-speed", "2"), 2)],
-                         indirect=["hid_target"], ids=["high-speed", "full-speed", "full-speed-2ms"])
+@pytest.mark.parametrize("hid_target, queued", [(None, 8), ("full-speed", 1),
+                                                (("full-speed", "2"), 4),
+                                                (("full-speed", "32"), 1)], indirect=["hid_target"],
+                         ids=["high-speed", "full-speed", "full-speed-2ms", "full-speed-32ms"])
 def test_interrupt_in_backlog(start_proxy, open_hid, queued):
     """While the host does not poll, the proxy reads only a few reports from
     the device. If the device has one for every poll, each report that waits
     in the proxy makes all later ones late. The proxy queues what the host
-    polls for in 4 ms, and at least one report: four for the high-speed
-    target (bInterval 4, 1 ms), one for the full-speed one (bInterval 10,
-    10 ms) and two for a full-speed one with bInterval 2. The queue used to
-    take 32."""
+    polls for in 4 ms, and at least one report. The host polls the copy
+    twice as often as the target is polled: every 0.5 ms for the high-speed
+    target (bInterval 4, 1 ms), which makes eight reports, every 4 ms for
+    the full-speed one (bInterval 10, polled every 8 ms), which makes one,
+    every ms for a full-speed one with bInterval 2, which makes four, and
+    every 16 ms for one with bInterval 32, which still makes one. The queue
+    used to take 32."""
     proxy = start_proxy(HID_VID, HID_PID, "-v")
     hid = open_hid()
     os.set_blocking(hid.wfd, False)
