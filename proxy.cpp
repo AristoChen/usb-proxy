@@ -25,6 +25,42 @@ extern "C" {
 
 extern bool auto_remap_endpoints;
 extern enum usb_device_speed device_speed;
+extern std::string udc_name;
+
+// A host polls an interrupt endpoint of a full-speed or low-speed device every
+// bInterval ms, and one of the high-speed gadget every 2^(bInterval-1) * 125 us.
+// Below 7, the same number means a shorter period there, so that the host takes
+// the reports sooner, and it stays. From 7 on, returns the bInterval of the
+// longest period that is not longer than ms, which is what a host makes of it
+// for a full-speed device.
+static uint8_t high_speed_interval(uint8_t ms)
+{
+	return ms < 7 ? ms : 32 - __builtin_clz(ms * 8);
+}
+
+// The copy of a low-speed or full-speed device runs at full speed, unless the
+// UDC can only do high speed. Its driver may refuse the lower speed, or just
+// not use it, and Raw Gadget does not tell, so ask the UDC.
+static bool copy_below_high_speed()
+{
+	std::string speed;
+	std::ifstream("/sys/class/udc/" + udc_name + "/current_speed") >> speed;
+	return speed == "full-speed" || speed == "low-speed";
+}
+
+// The bInterval of an endpoint of the copy. Only that of a slow device on a
+// high-speed copy differs from the device's.
+static uint8_t copy_interval(const struct usb_endpoint_descriptor *ep)
+{
+	if (device_speed >= USB_SPEED_HIGH || copy_below_high_speed())
+		return ep->bInterval;
+	if (usb_endpoint_xfer_int(ep))
+		return high_speed_interval(ep->bInterval);
+	// 2^(bInterval-1) frames of 1 ms are 2^(bInterval+2) microframes.
+	if (usb_endpoint_xfer_isoc(ep))
+		return std::min(std::max<int>(ep->bInterval, 1) + 3, 16);
+	return ep->bInterval;
+}
 
 static uint16_t find_udc_maxpacket_for_interface(uint8_t interface_number)
 {
@@ -187,7 +223,7 @@ static void rewrite_descriptor_addresses(uint8_t descriptor_type, uint8_t descri
 				}
 				// Also rewrite bInterval (offset 6 in endpoint descriptor).
 				if (offset + 7 <= length)
-					data[offset + 6] = ep->endpoint.bInterval;
+					data[offset + 6] = copy_interval(&ep->endpoint);
 				current_endpoint++;
 			}
 		}
@@ -217,19 +253,7 @@ static void rewrite_descriptor_addresses(uint8_t descriptor_type, uint8_t descri
 	}
 }
 
-// A host polls an interrupt endpoint of a full-speed or low-speed device every
-// bInterval ms, and one of the high-speed gadget every 2^(bInterval-1) * 125 us.
-// Below 7, the same number means a shorter period there, so that the host takes
-// the reports sooner, and it stays. From 7 on, returns the bInterval of the
-// longest period that is not longer than ms, which is what a host makes of it
-// for a full-speed device.
-uint8_t high_speed_interval(uint8_t ms)
-{
-	return ms < 7 ? ms : 32 - __builtin_clz(ms * 8);
-}
-
-// Give the host the bInterval that setup_host_usb_desc() gave the gadget's
-// interrupt endpoints.
+// Give the host the bInterval that the gadget's endpoints get.
 static void convert_descriptor_intervals(uint8_t *data, size_t length)
 {
 	size_t offset = 0;
@@ -238,9 +262,12 @@ static void convert_descriptor_intervals(uint8_t *data, size_t length)
 		if (!dlen || offset + dlen > length)
 			break;
 
-		if (data[offset + 1] == USB_DT_ENDPOINT && dlen >= USB_DT_ENDPOINT_SIZE &&
-		    (data[offset + 3] & USB_ENDPOINT_XFERTYPE_MASK) == USB_ENDPOINT_XFER_INT)
-			data[offset + 6] = high_speed_interval(data[offset + 6]);
+		if (data[offset + 1] == USB_DT_ENDPOINT && dlen >= USB_DT_ENDPOINT_SIZE) {
+			// The struct has two more bytes, which only audio endpoints have.
+			struct usb_endpoint_descriptor ep = {};
+			memcpy(&ep, data + offset, USB_DT_ENDPOINT_SIZE);
+			data[offset + 6] = copy_interval(&ep);
+		}
 
 		offset += dlen;
 	}
@@ -260,7 +287,7 @@ static void maybe_override_descriptor(struct usb_ctrlrequest *ctrl,
 	if (auto_remap_endpoints)
 		rewrite_descriptor_addresses(descriptor_type, descriptor_index,
 					     (uint8_t *)io.data, io.inner.length);
-	else if (device_speed < USB_SPEED_HIGH && descriptor_type == USB_DT_CONFIG)
+	else if (descriptor_type == USB_DT_CONFIG)
 		convert_descriptor_intervals((uint8_t *)io.data, io.inner.length);
 }
 
@@ -836,10 +863,12 @@ void *ep_loop_read(void *arg) {
 	// If a device reports on every poll, the IN queue never gets shorter, and
 	// each report that waits in it makes all later ones late. So it holds at
 	// most 4 ms of interrupt reports, and at least one: the host polls the
-	// copy, which runs at high speed, every 2^(bInterval-1) microframes.
+	// copy every bInterval ms below high speed, and every 2^(bInterval-1)
+	// microframes at high speed.
 	size_t in_queue_limit = 32;
 	if (usb_endpoint_xfer_int(&ep) && ep.bInterval)
-		in_queue_limit = 32 >> std::min(ep.bInterval - 1, 5);
+		in_queue_limit = copy_below_high_speed() ? std::max(4 / ep.bInterval, 1) :
+				 32 >> std::min(ep.bInterval - 1, 5);
 
 	printf("Start reading thread for EP%02x, thread id(%d)\n",
 		ep.bEndpointAddress, gettid());
@@ -975,7 +1004,7 @@ void *ep_loop_read(void *arg) {
 			// until the rest of the buffer filled. A host that sends one report or one disk
 			// block and then waits for the device to answer would hang.
 			io.inner.length = usb_endpoint_maxp(&ep);
-			// The gadget always runs at high speed, where bulk packets are at
+			// The gadget runs at high speed at most, where bulk packets are at
 			// most 512 bytes, but a SuperSpeed device's descriptor says 1024.
 			if ((ep.bmAttributes & USB_ENDPOINT_XFERTYPE_MASK) == USB_ENDPOINT_XFER_BULK &&
 			    io.inner.length > 512)
@@ -1046,6 +1075,10 @@ static bool enable_eps(int fd, int config, int interface, int altsetting) {
 
 		ep->thread_info.fd = fd;
 		ep->thread_info.endpoint = ep->endpoint;
+		ep->thread_info.endpoint.bInterval = copy_interval(&ep->endpoint);
+		if (ep->thread_info.endpoint.bInterval != ep->endpoint.bInterval)
+			printf("Converting bInterval %d -> %d for the high-speed copy\n",
+				ep->endpoint.bInterval, ep->thread_info.endpoint.bInterval);
 		ep->thread_info.device_bEndpointAddress = ep->device_bEndpointAddress;
 		ep->thread_info.data_queue = new std::deque<usb_raw_transfer_io>;
 		ep->thread_info.data_mutex = new std::mutex;

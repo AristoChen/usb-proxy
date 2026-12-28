@@ -4,6 +4,8 @@ where usb-proxy changes them on purpose (see expected_copy())."""
 import glob
 import os
 
+import pytest
+
 from vusb import HID_PID, HID_REPORT_DESC, HID_VID, find_device, read, wait_for, write
 
 COMPOSITE_VID, COMPOSITE_PID = 0x1209, 0x0006  # pid.codes test VID
@@ -18,10 +20,10 @@ def expected_copy(descriptors):
 
     - bMaxPacketSize0 is raised to 64 (bmaxpacketsize0_must_greater_than_64,
       on by default). dummy_udc's ep0 is always 64, so it shows no change.
-    - The copy always runs at high speed, so a bInterval of 7 or more of a
-      full-speed or low-speed target's interrupt endpoints is converted.
-      The targets here are high speed and show no change;
-      test_full_speed.py checks the conversion.
+    - If the UDC can't run at full speed, the copy of a full-speed or
+      low-speed target runs at high speed, and a bInterval of 7 or more of
+      its interrupt endpoints is converted. dummy_udc can, so it shows no
+      change; test_full_speed.py checks the conversion.
     """
     blob = bytearray(descriptors)
     blob[7] = max(blob[7], 64)
@@ -67,9 +69,11 @@ def check_copy(pair):
     # Only a device with bcdUSB >= 0x0201 has a BOS: here only the composite
     # target, with WebUSB on. Otherwise both lack one.
     assert raw(f"{pair.copy_sysfs}/bos_descriptors") == raw(f"{pair.target_sysfs}/bos_descriptors")
-    assert read(f"{pair.copy_sysfs}/speed") == "480"
+    assert read(f"{pair.copy_sysfs}/speed") == read(f"{pair.target_sysfs}/speed")
 
 
+@pytest.mark.parametrize("hid_target", [None, "full-speed"], indirect=True,
+                         ids=["high-speed", "full-speed"])
 def test_hid_descriptors(pair, hid_target, start_proxy):
     start_proxy(HID_VID, HID_PID)
     check_copy(pair)

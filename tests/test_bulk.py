@@ -9,15 +9,16 @@ import pytest
 import usb.core
 import usb.util
 
-from vusb import open_copy, pattern, write
+from vusb import open_copy, pattern, read, write
 
 LB_VID, LB_PID = 0x1209, 0x0001  # pid.codes test VID; no host driver binds to it
 MAXP = 512
 
 
 @pytest.fixture
-def loopback(pair, make_gadget, start_proxy):
-    gadget = make_gadget(LB_VID, LB_PID, "Loopback")
+def loopback(request, pair, make_gadget, start_proxy):
+    """Parametrize it indirectly with a max_speed for a slower target."""
+    gadget = make_gadget(LB_VID, LB_PID, "Loopback", max_speed=getattr(request, "param", None))
     # 512-byte requests: the target completes and echoes each full packet as
     # it arrives. With bigger ones it would wait for a short packet itself.
     gadget.function("Loopback.0", bulk_buflen=str(MAXP))
@@ -73,6 +74,16 @@ def test_echo_full_packet_zlp(loopback):
     """The same, ended by a zero-length packet, as a host may do."""
     payload = pattern(512, seed=5)
     assert echo(loopback, payload, zlp=True) == payload
+
+
+@pytest.mark.parametrize("loopback", ["full-speed"], indirect=True)
+def test_echo_full_speed(pair, loopback):
+    """A full-speed target has bulk packets of 64 bytes, which no high-speed
+    device may have, so its copy must run at full speed too."""
+    assert read(f"{pair.copy_sysfs}/speed") == "12"
+    for size in (100, 512, 4096):
+        payload = pattern(size, seed=size % 251)
+        assert echo(loopback, payload) == payload, size
 
 
 def test_slow_device(loopback):

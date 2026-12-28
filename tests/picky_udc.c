@@ -10,6 +10,9 @@
  * With LATE_TRANSFERS set, it refuses nothing, but each transfer waits until its
  * thread gets a signal. usb-proxy stops the thread with one, which comes too
  * early then to interrupt the transfer.
+ *
+ * With FULL_SPEED=refuse, the gadget can't run below high speed, as with musb.
+ * With FULL_SPEED=ignore, it runs at high speed all the same, as with ChipIdea.
  */
 #include <errno.h>
 #include <linux/usb/raw_gadget.h>
@@ -40,6 +43,19 @@ int ioctl(int fd, unsigned long request, ...)
 	va_start(ap, request);
 	arg = va_arg(ap, void *);
 	va_end(ap);
+
+	const char *full_speed = getenv("FULL_SPEED");
+	if (full_speed && request == USB_RAW_IOCTL_INIT) {
+		struct usb_raw_init *init = arg;
+
+		if (init->speed < USB_SPEED_HIGH) {
+			// No UDC has this name, so USB_RAW_IOCTL_RUN will fail.
+			if (!strcmp(full_speed, "refuse"))
+				strcpy((char *)init->device_name, "none");
+			else
+				init->speed = USB_SPEED_HIGH;
+		}
+	}
 
 	if (request == USB_RAW_IOCTL_EP_READ || request == USB_RAW_IOCTL_EP_WRITE) {
 		if (getenv("LATE_TRANSFERS"))

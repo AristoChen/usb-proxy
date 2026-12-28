@@ -2,23 +2,12 @@
 proxy, adds some of that."""
 
 import os
-import subprocess
 import time
 
-import pytest
-
-from vusb import HID_PID, HID_VID, REPO, find_device, pattern, read_in, read_packets, wait_for
+from vusb import HID_PID, HID_VID, find_device, pattern, read_in, read_packets, wait_for
 
 SUSPENDED = "picky_udc: Resource temporarily unavailable"  # EAGAIN
 PORT_SUSPEND = 2
-
-
-@pytest.fixture(scope="module")
-def picky_udc(tmp_path_factory):
-    library = str(tmp_path_factory.mktemp("picky_udc") / "picky_udc.so")
-    subprocess.run(["cc", "-shared", "-fPIC", "-o", library, f"{REPO}/tests/picky_udc.c"],
-                   check=True)
-    return library
 
 
 def suspend(pair, proxy):

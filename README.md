@@ -102,10 +102,12 @@ Usage:
 - If both `vendor_id` and `product_id` not specified, `usb-proxy` will connect the first USB device it can find.
 - If `--auto_remap_endpoints` is set, `usb-proxy` may rewrite config/UVC descriptors and clamp isochronous
   max packet sizes to UDC limits so the host sees the remapped endpoints.
-- The host always sees a high-speed device. For a full-speed or low-speed device, `usb-proxy` converts a
-  `bInterval` of 7 or more of its interrupt endpoints, so that the host polls them at least as often as the
-  device asks for: 10 (ms) becomes 7 (8 ms at high speed). A smaller value stays, because it already means
-  4 ms or less at high speed.
+- The host sees a full-speed device for a full-speed or low-speed device, and a high-speed one for any
+  other. If the UDC can't run at full speed, the host sees a high-speed device there too. `usb-proxy` then
+  converts a `bInterval` of 7 or more of its interrupt endpoints, so that the host polls them at least as
+  often as the device asks for: 10 (ms) becomes 7 (8 ms at high speed). A smaller value stays, because it
+  already means 4 ms or less at high speed. The `bInterval` of an isochronous endpoint is converted to the
+  same period.
 - If the UDC refuses an endpoint of the device, `usb-proxy` prints a warning and goes on without it. The host
   gets an error when it switches to an altsetting with such an endpoint. For an endpoint of altsetting 0, the
   host is not told. Its driver may then reset the device again and again, as Linux does for a keyboard.

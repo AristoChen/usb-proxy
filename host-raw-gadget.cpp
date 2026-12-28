@@ -43,12 +43,11 @@ void usb_raw_init(int fd, enum usb_device_speed speed,
 	}
 }
 
-void usb_raw_run(int fd) {
+int usb_raw_run(int fd) {
 	int rv = ioctl(fd, USB_RAW_IOCTL_RUN, 0);
-	if (rv < 0) {
+	if (rv < 0)
 		perror("ioctl(USB_RAW_IOCTL_RUN)");
-		exit(EXIT_FAILURE);
-	}
+	return rv;
 }
 
 // Events that ep0_answer_failed() has already fetched.

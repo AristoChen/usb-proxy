@@ -16,6 +16,7 @@ from vusb import HID_REPORT_DESC, REPO, claim, configured, find_device, read, re
 VID, PID = 0x1209, 0x0001  # pid.codes test VID
 ISOCHRONOUS, BULK, INTERRUPT = 1, 2, 3
 VIDEO = 14
+FULL_SPEED = "02"  # enum usb_device_speed
 
 with_and_without_remapping = pytest.mark.parametrize(
     "options", [[], ["--auto_remap_endpoints"]], ids=["as-is", "remap"])
@@ -41,14 +42,14 @@ def plug(pair, make_gadget):
     make_gadget is there because its teardown waits for empty buses."""
     devices = []
 
-    def start(*descriptors):
+    def start(*descriptors, speed=()):
         body = b"".join(descriptors)
         interfaces = {d[2] for d in descriptors if d[1] == 4}
         device = struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x0200, 0, 0, 0, 64, VID, PID, 0, 0, 0, 0, 1)
         config = struct.pack("<BBHBBBBB", 9, 2, 9 + len(body), len(interfaces), 1, 0, 0x80, 50)
         devices.append(subprocess.Popen(
             [sys.executable, f"{REPO}/tests/raw_device.py", pair.target_udc,
-             device.hex(), (config + body).hex(), HID_REPORT_DESC.hex()]))
+             device.hex(), (config + body).hex(), HID_REPORT_DESC.hex(), *speed]))
         wait_for(lambda: configured(pair.target_sysfs), 10, "the target to be configured")
 
     yield start
@@ -118,6 +119,34 @@ def test_refused_endpoint(pair, plug, start_proxy, options):
         assert read(f"{pair.target_sysfs}:1.0/bAlternateSetting") == str(number)
         assert read_in(endpoint, 64, 2) == bytes([address] * 64)
     usb.util.dispose_resources(dev)
+
+
+@with_and_without_remapping
+@pytest.mark.parametrize("udc_speed, isochronous", [("12", 4), ("480", 7)],
+                         ids=["full-speed", "high-speed"])
+def test_full_speed_intervals(pair, plug, start_proxy, picky_udc, monkeypatch, options,
+                              udc_speed, isochronous):
+    """A full-speed target whose endpoints all have bInterval 4. For an
+    isochronous one, that is a packet every 2**3 ms. If the UDC can only run
+    at high speed, which picky_udc.c simulates, the copy says 7 for the same
+    period, 2**6 microframes. A bulk endpoint's value means nothing, and
+    stays."""
+    if udc_speed == "480":
+        monkeypatch.setenv("FULL_SPEED", "ignore")
+    plug(*altsetting(0, (0x81, INTERRUPT, 64)),
+         *altsetting(1, (0x82, ISOCHRONOUS, 64), (0x02, ISOCHRONOUS, 64), (0x83, BULK, 64)),
+         speed=[FULL_SPEED])
+    assert read(f"{pair.target_sysfs}/speed") == "12"
+    start_proxy(VID, PID, *options, preload=picky_udc)
+    assert read(f"{pair.copy_sysfs}/speed") == udc_speed
+    with open(f"{pair.copy_sysfs}/descriptors", "rb") as f:
+        blob = f.read()
+    intervals = []
+    while blob:
+        if blob[1] == 5 and blob[3] != INTERRUPT:
+            intervals.append((blob[3], blob[6]))
+        blob = blob[blob[0]:]
+    assert intervals == [(ISOCHRONOUS, isochronous), (ISOCHRONOUS, isochronous), (BULK, 4)]
 
 
 def test_remapped_altsettings(pair, plug, start_proxy):

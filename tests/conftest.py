@@ -5,12 +5,13 @@ import glob
 import os
 import re
 import signal
+import subprocess
 import tempfile
 
 import pytest
 import usb.util
 
-from vusb import (HID_PID, HID_REPORT_DESC, HID_VID, RESULTS, Gadget, Pair, Proxy,
+from vusb import (HID_PID, HID_REPORT_DESC, HID_VID, REPO, RESULTS, Gadget, Pair, Proxy,
                   char_dev, open_copy)
 
 TEST_TIMEOUT = int(os.environ.get("USB_PROXY_TEST_TIMEOUT", "120"))
@@ -96,16 +97,27 @@ def start_proxy(request, pair, make_gadget):
         proxy.stop()
 
 
+@pytest.fixture(scope="session")
+def picky_udc(tmp_path_factory):
+    """picky_udc.c as a library, for start_proxy(preload=...)."""
+    library = str(tmp_path_factory.mktemp("picky_udc") / "picky_udc.so")
+    subprocess.run(["cc", "-shared", "-fPIC", "-o", library, f"{REPO}/tests/picky_udc.c"],
+                   check=True)
+    return library
+
+
 @pytest.fixture
 def hid_target(request, pair, make_gadget):
     """The f_hid target, bound and configured. .hidg is its device side,
     /dev/hidgN: read it for what reached the device, write it to send a
     report to the host. Parametrize it indirectly with a max_speed, like
-    "full-speed", for a slower target."""
-    gadget = make_gadget(HID_VID, HID_PID, "64-byte HID",
-                         max_speed=getattr(request, "param", None))
+    "full-speed", for a slower target, or with (max_speed, bInterval)."""
+    param = getattr(request, "param", None)
+    max_speed, interval = param if isinstance(param, tuple) else (param, None)
+    gadget = make_gadget(HID_VID, HID_PID, "64-byte HID", max_speed=max_speed)
     func = gadget.function("hid.usb0", protocol="0", subclass="0",
-                           report_length="64", report_desc=HID_REPORT_DESC)
+                           report_length="64", report_desc=HID_REPORT_DESC,
+                           **({"interval": interval} if interval else {}))
     pair.plug(gadget)
     gadget.hidg = char_dev(func)
     return gadget
