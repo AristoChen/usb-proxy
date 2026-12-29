@@ -203,7 +203,7 @@ Note: The comment in the following template is only for explaining the meaning, 
 
 **Note on hex values:** `ep_address` and the fields from `bRequestType` to `wLength` are hex digits: `81` means `0x81`. A JSON number can't hold the digits `a` to `f`, so write such a value as a string: `"a1"` or `"0xa1"`. A control rule matches any value of a field that it leaves out. At startup, `usb-proxy` prints the values that each rule matches.
 
-**Note on control rules:** `ignore` and `stall` rules are checked before the device gets the request. `modify` rules change the data of a request: what the device answers to an IN request, or what the host sends with an OUT request.
+**Note on control rules:** `ignore` and `stall` rules are checked before the device gets the request. `modify` rules change the data of a request: what the device answers to an IN request, or what the host sends with an OUT request. If a rule makes an answer longer than `wLength`, the host gets the first `wLength` bytes.
 
 **Note on packet boundaries:** For the `int`, `bulk` and `isoc` sections, rules are applied to one USB packet at a time (up to 512 bytes for high-speed bulk), in both directions. Offsets start at the beginning of each packet, and a pattern that spans two packets does not match.
 

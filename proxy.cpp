@@ -638,7 +638,7 @@ static bool apply_injection_pipeline(struct usb_raw_transfer_io &io,
 					printf("Modified from %s to %s at Index %ld\n",
 						pattern_hex.c_str(), replacement_hex.c_str(), pos);
 					modified = true;
-					pos = data.find(pattern);
+					pos = data.find(pattern, pos + replacement.length());
 				}
 			}
 			if (modified) {
@@ -1352,6 +1352,9 @@ void ep0_loop(int fd) {
 
 				if (injection_enabled)
 					injection(event, io, injection_flags, {"modify"});
+				// A rule may have made the answer longer than what the host asked for.
+				if (io.inner.length > event.ctrl.wLength)
+					io.inner.length = event.ctrl.wLength;
 
 				maybe_override_descriptor(&event.ctrl, io);
 				clamp_uvc_probe_commit(&event.ctrl, io);

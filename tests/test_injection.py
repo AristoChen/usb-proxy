@@ -179,15 +179,16 @@ def test_readme_example(pair, control_copy):
     assert read(f"{pair.copy_sysfs}/product") == "My mouse"
 
 
-@pytest.mark.parametrize("new", ["Sink/source", "Sink"])
+@pytest.mark.parametrize("new", ["Sink/source", "Sink", "My Source/sink"])
 def test_change_string(pair, control_copy, new):
-    """A name of the same length, and a shorter one."""
+    """A name of the same length, a shorter one, and a longer one that
+    contains the old one. The host gets as much of it as it asks for."""
     dev = control_copy(modify=[change_string(2, "Source/sink", new)])
     assert read(f"{pair.copy_sysfs}/product") == new
     want = bytes([2 + 2 * len(new), 3]) + new.encode("utf-16le")
     # Not a part of the old string, which has 24 bytes, apart from its first
     # 2 bytes: the pattern doesn't match a part.
-    for length in (2, 24, 255):
+    for length in (2, 24, max(24, len(want)), 255):
         assert bytes(dev.ctrl_transfer(0x80, 6, 0x0302, 0x0409, length)) == want[:length]
 
 
