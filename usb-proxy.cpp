@@ -22,6 +22,7 @@ bool bmaxpacketsize0_must_greater_than_64 = true;
 bool auto_remap_endpoints = false;
 int iso_batch_size = ISO_BATCH_SIZE_DEFAULT;
 enum usb_device_speed device_speed = USB_SPEED_HIGH;
+std::string udc_name;
 
 // Print the transform summary for a single injection rule.
 // Returns true if the rule references a Lua script_file.
@@ -407,44 +408,6 @@ int setup_host_usb_desc() {
 						.bRefresh =		temp_device_altsetting.endpoint[l].bRefresh,
 						.bSynchAddress = 	temp_device_altsetting.endpoint[l].bSynchAddress,
 					};
-					// When a full-speed device is proxied through a high-speed
-					// gadget, convert isochronous bInterval from FS (ms) to HS
-					// (125µs microframes): HS interval = 2^(bInterval-1) * 125µs.
-					// FS bInterval=1 (1ms) → HS bInterval=4 (1ms).
-					if (device_speed == USB_SPEED_FULL &&
-					    (temp_endpoint.bmAttributes & USB_ENDPOINT_XFERTYPE_MASK)
-					     == USB_ENDPOINT_XFER_ISOC) {
-						uint8_t fs_interval = temp_endpoint.bInterval;
-						// Convert ms to nearest 125µs exponent:
-						// fs_interval ms = fs_interval * 8 microframes
-						// 2^(n-1) = fs_interval * 8 → n = log2(fs_interval*8) + 1
-						// For bInterval=1: n = log2(8)+1 = 4
-						uint8_t hs_interval = 4;
-						if (fs_interval > 1) {
-							int val = fs_interval * 8;
-							hs_interval = 1;
-							while (val > 1) {
-								val >>= 1;
-								hs_interval++;
-							}
-						}
-						if (hs_interval > 16)
-							hs_interval = 16;
-						printf("Converting ISO bInterval %d (FS ms) -> %d (HS 125us)\n",
-							fs_interval, hs_interval);
-						temp_endpoint.bInterval = hs_interval;
-					}
-					// The bInterval of an interrupt endpoint counts ms too, also on
-					// a low-speed device. See high_speed_interval().
-					if (device_speed < USB_SPEED_HIGH &&
-					    usb_endpoint_xfer_int(&temp_endpoint)) {
-						uint8_t hs_interval = high_speed_interval(temp_endpoint.bInterval);
-						if (hs_interval != temp_endpoint.bInterval)
-							printf("Converting interrupt bInterval %d (ms) -> %d (HS 125us)\n",
-								temp_endpoint.bInterval, hs_interval);
-						temp_endpoint.bInterval = hs_interval;
-					}
-
 					temp_endpoints[l].endpoint = temp_endpoint;
 					temp_endpoints[l].device_bEndpointAddress = temp_endpoint.bEndpointAddress;
 					temp_endpoints[l].udc_maxpacket_limit = 0;
@@ -646,11 +609,25 @@ int main(int argc, char **argv)
 	setup_host_usb_desc();
 	printf("Setup USB config successfully\n");
 
+	// The descriptors of a low-speed or full-speed device are only valid
+	// below high speed, and hardly any UDC can do low speed, so ask for full
+	// speed. Some UDC drivers (e.g., musb-hdrc) refuse that. Use high speed
+	// there, as for every other device; copy_interval() does the rest.
+	enum usb_device_speed copy_speed =
+		device_speed < USB_SPEED_HIGH ? USB_SPEED_FULL : USB_SPEED_HIGH;
+	udc_name = device;
 	int fd = usb_raw_open();
-	// Always use USB_SPEED_HIGH for the gadget; some UDCs (e.g., musb-hdrc)
-	// reject lower speeds. We compensate by adjusting bInterval below.
-	usb_raw_init(fd, USB_SPEED_HIGH, driver, device);
-	usb_raw_run(fd);
+	usb_raw_init(fd, copy_speed, driver, device);
+	int rv = usb_raw_run(fd);
+	if (rv < 0 && copy_speed == USB_SPEED_FULL) {
+		printf("Can't run the gadget at full speed, trying high speed\n");
+		close(fd);
+		fd = usb_raw_open();
+		usb_raw_init(fd, USB_SPEED_HIGH, driver, device);
+		rv = usb_raw_run(fd);
+	}
+	if (rv < 0)
+		return 1;
 
 	if (remap_host_endpoints_if_needed(fd) < 0) {
 		close(fd);

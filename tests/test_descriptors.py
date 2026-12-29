@@ -4,7 +4,9 @@ where usb-proxy changes them on purpose (see expected_copy())."""
 import glob
 import os
 
-from vusb import HID_PID, HID_REPORT_DESC, HID_VID, find_device, read, wait_for, write
+import pytest
+
+from vusb import HID_PID, HID_REPORT_DESC, HID_VID, endpoint, find_device, read, wait_for, write
 
 COMPOSITE_VID, COMPOSITE_PID = 0x1209, 0x0006  # pid.codes test VID
 STRING_VID, STRING_PID = 0x1209, 0x0007
@@ -13,18 +15,38 @@ NAMES = {1: "device", 2: "configuration", 4: "interface", 5: "endpoint",
          11: "interface association", 0x21: "HID", 0x24: "class-specific interface"}
 
 
-def expected_copy(descriptors):
+def expected_copy(descriptors, speed):
     """The target's descriptors with usb-proxy's deliberate changes applied.
 
     - bMaxPacketSize0 is raised to 64 (bmaxpacketsize0_must_greater_than_64,
       on by default). dummy_udc's ep0 is always 64, so it shows no change.
-    - The copy always runs at high speed, so a bInterval of 7 or more of a
-      full-speed or low-speed target's interrupt endpoints is converted.
-      The targets here are high speed and show no change;
-      test_full_speed.py checks the conversion.
+    - The host polls an interrupt IN endpoint of the copy twice as often as
+      the target's is polled, if the speed allows. At high speed ("480"),
+      where bInterval n means 2**(n-1) microframes, that is one less. At
+      full speed, where it means ms, and Linux polls at the next lower
+      power of two, it is half of that. Linux reads a value above 16 of
+      a high-speed device as ms too, because some devices say it so: 17 is
+      polled every 16 ms. Its copy says 7, which is 8 ms, and not 16,
+      which is valid and means 4 s.
+    - If the UDC can't run at full speed, the copy of a full-speed or
+      low-speed target runs at high speed, and a bInterval of 7 or more of
+      its interrupt endpoints is converted. dummy_udc can, so it shows no
+      change; test_full_speed.py checks the conversion.
     """
     blob = bytearray(descriptors)
     blob[7] = max(blob[7], 64)
+    offset = 0
+    while offset + 2 <= len(blob) and blob[offset] >= 2:
+        if blob[offset + 1] == 5 and blob[offset + 2] & 0x80 and blob[offset + 3] & 3 == 3:
+            interval = blob[offset + 6]
+            if speed != "480":
+                copy = 2 ** (interval.bit_length() - 1) // 2
+            elif interval > 16:
+                copy = interval.bit_length() + 2
+            else:
+                copy = interval - 1
+            blob[offset + 6] = max(copy, 1)
+        offset += blob[offset]
     return bytes(blob)
 
 
@@ -56,7 +78,8 @@ def raw(path):
 
 
 def check_copy(pair):
-    target = split(expected_copy(raw(f"{pair.target_sysfs}/descriptors")))
+    speed = read(f"{pair.target_sysfs}/speed")
+    target = split(expected_copy(raw(f"{pair.target_sysfs}/descriptors"), speed))
     copy = split(raw(f"{pair.copy_sysfs}/descriptors"))
     diffs = [f"descriptor #{i} ({NAMES.get(t[1], hex(t[1]))}): target {t.hex(' ')}, "
              f"copy {c.hex(' ')}" for i, (t, c) in enumerate(zip(target, copy)) if t != c]
@@ -67,12 +90,19 @@ def check_copy(pair):
     # Only a device with bcdUSB >= 0x0201 has a BOS: here only the composite
     # target, with WebUSB on. Otherwise both lack one.
     assert raw(f"{pair.copy_sysfs}/bos_descriptors") == raw(f"{pair.target_sysfs}/bos_descriptors")
-    assert read(f"{pair.copy_sysfs}/speed") == "480"
+    assert read(f"{pair.copy_sysfs}/speed") == speed
 
 
-def test_hid_descriptors(pair, hid_target, start_proxy):
+@pytest.mark.parametrize("hid_target, copy_in", [(None, 3), ((None, "1"), 1), ((None, "17"), 7),
+                                                 ("full-speed", 4)], indirect=["hid_target"],
+                         ids=["high-speed", "high-speed-125us", "high-speed-17ms", "full-speed"])
+def test_hid_descriptors(pair, hid_target, start_proxy, copy_in):
+    """The second target has bInterval 1, which can't get smaller, and the
+    third one 17, which is not valid at high speed. copy_in is the bInterval
+    of the copy's interrupt IN endpoint."""
     start_proxy(HID_VID, HID_PID)
     check_copy(pair)
+    assert endpoint(f"{pair.copy_sysfs}:1.0", "Interrupt", "in")[1] == copy_in
 
 
 def test_composite_descriptors(pair, make_gadget, start_proxy, record_testsuite_property):

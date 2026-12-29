@@ -1,7 +1,9 @@
 """A USB device made of any descriptors, for targets that the test kernel's
 configfs can't make. It runs on raw-gadget until it is killed:
 
-    raw_device.py UDC DEVICE CONFIGURATION REPORT    (descriptors in hex)
+    raw_device.py UDC DEVICE CONFIGURATION REPORT [SPEED]    (descriptors in hex)
+
+SPEED is 02 for full speed. The default is high speed.
 
 It has no strings. It answers GET_DESCRIPTOR, accepts every request without
 data, and stalls the rest. Its interrupt IN endpoints keep sending 64 times
@@ -38,7 +40,7 @@ def send(fd, endpoint, address):
             time.sleep(0.01)
 
 
-def main(udc, device, config, report):
+def main(udc, device, config, report, speed=bytes([HIGH_SPEED])):
     replies = {(0x80, 0x0100): device, (0x80, 0x0200): config, (0x81, 0x2200): report}
 
     endpoints, offset = [], 0
@@ -50,7 +52,7 @@ def main(udc, device, config, report):
         offset += len(descriptor)
 
     fd = os.open("/dev/raw-gadget", os.O_RDWR)
-    fcntl.ioctl(fd, INIT, struct.pack("128s128sB", b"dummy_udc", udc.encode(), HIGH_SPEED))
+    fcntl.ioctl(fd, INIT, struct.pack("128s128sB", b"dummy_udc", udc.encode(), speed[0]))
     fcntl.ioctl(fd, RUN)
     while True:
         event = fcntl.ioctl(fd, EVENT_FETCH, struct.pack("II8x", 0, 8))
