@@ -680,9 +680,8 @@ static bool rule_matches(const Json::Value &rule, const char *field, int value) 
 	return !rule.isMember(field) || hexToDecimal(rule[field]) == value;
 }
 
-void injection(struct usb_raw_control_event &event, struct usb_raw_transfer_io &io, int &injection_flags) {
-	const std::vector<std::string> injection_type{"modify", "ignore", "stall"};
-
+void injection(struct usb_raw_control_event &event, struct usb_raw_transfer_io &io, int &injection_flags,
+	       const std::vector<std::string> &injection_type) {
 	for (unsigned int i = 0; i < injection_type.size(); i++) {
 		for (unsigned int j = 0; j < injection_config["control"][injection_type[i]].size(); j++) {
 			Json::Value rule = injection_config["control"][injection_type[i]][j];
@@ -1324,26 +1323,35 @@ void ep0_loop(int fd) {
 
 		int rv = -1;
 		// Raw Gadget treats an IN request without data as an OUT one.
-		if ((event.ctrl.bRequestType & USB_DIR_IN) && event.ctrl.wLength) {
+		bool in = (event.ctrl.bRequestType & USB_DIR_IN) && event.ctrl.wLength;
+
+		// Before the device gets the request, and before the data of an OUT
+		// request is read, as that acks it.
+		if (injection_enabled)
+			injection(event, io, injection_flags, {"ignore", "stall"});
+		if (injection_flags == USB_INJECTION_FLAG_STALL) {
+			usb_raw_ep0_stall(fd);
+			continue;
+		}
+		if (injection_flags == USB_INJECTION_FLAG_IGNORE) {
+			// Raw Gadget refuses all later requests until this one is
+			// answered. So ack it, or reply without data.
+			if (in) {
+				io.inner.length = 0;
+				usb_raw_ep0_write(fd, (struct usb_raw_ep_io *)&io);
+			}
+			else
+				usb_raw_ep0_read(fd, (struct usb_raw_ep_io *)&io);
+			continue;
+		}
+
+		if (in) {
 			result = control_request(&event.ctrl, &nbytes, &control_data, USB_REQUEST_TIMEOUT);
 			if (result == 0) {
 				io.inner.length = nbytes;
 
-				if (injection_enabled) {
-					injection(event, io, injection_flags);
-					switch(injection_flags) {
-					case USB_INJECTION_FLAG_NONE:
-						break;
-					case USB_INJECTION_FLAG_IGNORE:
-						continue;
-					case USB_INJECTION_FLAG_STALL:
-						usb_raw_ep0_stall(fd);
-						continue;
-					default:
-						printf("[Warning] Unknown injection flags: %d\n", injection_flags);
-						break;
-					}
-				}
+				if (injection_enabled)
+					injection(event, io, injection_flags, {"modify"});
 
 				maybe_override_descriptor(&event.ctrl, io);
 				clamp_uvc_probe_commit(&event.ctrl, io);
@@ -1527,23 +1535,10 @@ void ep0_loop(int fd) {
 					printf("ep0: request acked\n");
 			}
 			else {
-				if (injection_enabled) {
-					injection(event, io, injection_flags);
-					switch(injection_flags) {
-					case USB_INJECTION_FLAG_NONE:
-						break;
-					case USB_INJECTION_FLAG_IGNORE:
-						continue;
-					case USB_INJECTION_FLAG_STALL:
-						usb_raw_ep0_stall(fd);
-						continue;
-					default:
-						printf("[Warning] Unknown injection flags: %d\n", injection_flags);
-						break;
-					}
-				}
-
 				if (event.ctrl.wLength == 0) {
+					if (injection_enabled)
+						injection(event, io, injection_flags, {"modify"});
+
 					// For 0-length request, we can ack or stall the request via
 					// Raw Gadget, depending on what the proxied device does.
 
@@ -1578,6 +1573,10 @@ void ep0_loop(int fd) {
 						printf("ep0: ack failed: %d\n", rv);
 						continue;
 					}
+
+					// Not earlier: a rule changes the data that the host sent.
+					if (injection_enabled)
+						injection(event, io, injection_flags, {"modify"});
 
 					if (verbose_level >= 2)
 						printData(io, 0x00, "control", "out");

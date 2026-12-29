@@ -145,7 +145,8 @@ def rules_file(tmp_path, rules):
 @pytest.fixture
 def control_copy(pair, make_gadget, start_proxy, tmp_path):
     """Factory: the copy of a SourceSink target, with control rules. The
-    target keeps the data of request 0x5B and returns it for 0x5C."""
+    target keeps the data of request 0x5B and returns it for 0x5C. It
+    refuses both if wValue is not 0, and it has no altsetting 1."""
     devs = []
 
     def start(product="Source/sink", **rules):
@@ -190,14 +191,55 @@ def test_change_string(pair, control_copy, new):
         assert bytes(dev.ctrl_transfer(0x80, 6, 0x0302, 0x0409, length)) == want[:length]
 
 
+def test_modify_out(control_copy):
+    """The device gets the changed data, which is one byte longer here."""
+    dev = control_copy(modify=[control_rule(
+        0x40, 0x5B, content_pattern=["\\x01\\x02"], replacement="\\x04\\x05\\x06",
+        operations=[{"type": "set", "offset": 0, "value": 0x99}])])
+    dev.ctrl_transfer(0x40, 0x5B, 0, 0, bytes([0, 1, 2, 3]))
+    assert bytes(dev.ctrl_transfer(0xC0, 0x5C, 0, 0, 5)) == bytes([0x99, 4, 5, 6, 3])
+
+
+@pytest.mark.skipif(not has_lua(), reason="usb-proxy was built without Lua")
+def test_lua_control(control_copy, tmp_path):
+    """A script changes OUT data. It has run before, for a request without
+    data."""
+    script = tmp_path / "count.lua"
+    script.write_text("calls = 0\n"
+                      "function transform(data, len)\n"
+                      "    calls = calls + 1\n"
+                      "    data[1] = calls\n"
+                      "    return data, len\n"
+                      "end\n")
+    dev = control_copy(modify=[control_rule(0x40, 0x5B, script_file=str(script))])
+    dev.ctrl_transfer(0x40, 0x5B, 0, 0)
+    assert exchange(dev, bytes([9, 9])) == bytes([2, 9])
+
+
+def test_ignore(control_copy):
+    """The host gets an ack, or a reply without data, and can go on. The
+    device gets none of these requests: it would refuse all but the first."""
+    dev = control_copy(ignore=[control_rule(0x40, 0x5B, 0, 0, 8),
+                               control_rule(0xC0, 0x5C, 1),
+                               control_rule(0x01, 0x0B)])  # SET_INTERFACE
+    data = pattern(16, 1)
+    assert exchange(dev, data) == data
+    dev.ctrl_transfer(0x40, 0x5B, 0, 0, bytes(8))
+    assert bytes(dev.ctrl_transfer(0xC0, 0x5C, 1, 0, 8)) == b""
+    dev.ctrl_transfer(0xC0, 0x5C, 1, 0, 0)  # no data: Raw Gadget wants an ack
+    dev.ctrl_transfer(0x01, 0x0B, 1, 0)
+    assert bytes(dev.ctrl_transfer(0xC0, 0x5C, 0, 0, 16)) == data
+
+
 @pytest.mark.parametrize("setup, data", [
     pytest.param((0xC0, 0x5C, 0, 0), 8, id="in"),
     pytest.param((0x40, 0x5B, 0, 0), bytes(8), id="out"),
+    pytest.param((0x01, 0x0B, 0, 0), None, id="set_interface"),
 ])
 def test_stall(control_copy, setup, data):
     """Requests that work without the rule. The host can go on after the
     stall."""
-    length = data if isinstance(data, int) else len(data)
+    length = data if isinstance(data, int) else len(data or b"")
     dev = control_copy(stall=[control_rule(*setup, length)])
     with pytest.raises(usb.core.USBError) as error:
         dev.ctrl_transfer(*setup, data)
