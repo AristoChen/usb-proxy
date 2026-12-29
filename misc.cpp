@@ -1,4 +1,6 @@
 #include <math.h>
+#include <stdexcept>
+#include <stdlib.h>
 
 #include "misc.h"
 
@@ -26,5 +28,20 @@ int hexToDecimal(int input) {
 		input /= 10;
 		i++;
 	}
+	return output;
+}
+
+// A value in a rule: hex digits, as a number (81) or as a string ("81" or
+// "0x81"). Only a string can hold the digits a-f.
+int hexToDecimal(const Json::Value &input) {
+	if (!input.isString())
+		return hexToDecimal(input.asInt());
+
+	std::string digits = input.asString();
+	char *end;
+	long output = strtol(digits.c_str(), &end, 16);
+	// No field of a rule is wider than 16 bits.
+	if (digits.empty() || *end || output < 0 || output > 0xffff)
+		throw std::invalid_argument("\"" + digits + "\"");
 	return output;
 }

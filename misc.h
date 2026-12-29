@@ -29,3 +29,4 @@ extern int iso_batch_size;
 
 std::string hexToAscii(std::string input);
 int hexToDecimal(int input);
+int hexToDecimal(const Json::Value &input);

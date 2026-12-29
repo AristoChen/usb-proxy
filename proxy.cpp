@@ -675,6 +675,11 @@ static bool apply_injection_pipeline(struct usb_raw_transfer_io &io,
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+// A field that the rule leaves out matches any value.
+static bool rule_matches(const Json::Value &rule, const char *field, int value) {
+	return !rule.isMember(field) || hexToDecimal(rule[field]) == value;
+}
+
 void injection(struct usb_raw_control_event &event, struct usb_raw_transfer_io &io, int &injection_flags) {
 	const std::vector<std::string> injection_type{"modify", "ignore", "stall"};
 
@@ -684,11 +689,11 @@ void injection(struct usb_raw_control_event &event, struct usb_raw_transfer_io &
 			if (!rule["enable"].asBool())
 				continue;
 
-			if (event.ctrl.bRequestType != hexToDecimal(rule["bRequestType"].asInt()) ||
-			    event.ctrl.bRequest     != hexToDecimal(rule["bRequest"].asInt()) ||
-			    event.ctrl.wValue       != hexToDecimal(rule["wValue"].asInt()) ||
-			    event.ctrl.wIndex       != hexToDecimal(rule["wIndex"].asInt()) ||
-			    event.ctrl.wLength      != hexToDecimal(rule["wLength"].asInt()))
+			if (!rule_matches(rule, "bRequestType", event.ctrl.bRequestType) ||
+			    !rule_matches(rule, "bRequest", event.ctrl.bRequest) ||
+			    !rule_matches(rule, "wValue", event.ctrl.wValue) ||
+			    !rule_matches(rule, "wIndex", event.ctrl.wIndex) ||
+			    !rule_matches(rule, "wLength", event.ctrl.wLength))
 				continue;
 
 			printf("Matched injection rule: %s, index: %d\n", injection_type[i].c_str(), j);
@@ -712,7 +717,7 @@ void injection(struct usb_raw_transfer_io &io, __u8 device_ep_address, std::stri
 	for (unsigned int i = 0; i < injection_config[transfer_type].size(); i++) {
 		Json::Value rule = injection_config[transfer_type][i];
 		if (!rule["enable"].asBool() ||
-		    hexToDecimal(rule["ep_address"].asInt()) != device_ep_address)
+		    hexToDecimal(rule["ep_address"]) != device_ep_address)
 			continue;
 
 		// Snapshot for before/after logging (copy only incurred when verbose)

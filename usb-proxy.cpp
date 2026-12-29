@@ -70,7 +70,7 @@ static void print_injection_summary()
 			const Json::Value &rule = injection_config[type][i];
 			if (!rule["enable"].asBool()) continue;
 
-			int ep = hexToDecimal(rule["ep_address"].asInt());
+			int ep = hexToDecimal(rule["ep_address"]);
 			printf("  [%-4s]  EP 0x%02x", type.c_str(), ep);
 			any_script |= print_rule_transforms(rule);
 			printf("\n");
@@ -82,10 +82,13 @@ static void print_injection_summary()
 			const Json::Value &rule = injection_config["control"][sub][i];
 			if (!rule["enable"].asBool()) continue;
 
-			printf("  [control/%-6s]  bRequestType=0x%02x bRequest=0x%02x",
-			       sub.c_str(),
-			       rule["bRequestType"].asInt(),
-			       rule["bRequest"].asInt());
+			printf("  [control/%-6s] ", sub.c_str());
+			for (const char *field : {"bRequestType", "bRequest", "wValue", "wIndex", "wLength"}) {
+				if (rule.isMember(field))
+					printf(" %s=0x%02x", field, hexToDecimal(rule[field]));
+				else
+					printf(" %s=any", field);
+			}
 
 			if (sub == "modify")
 				any_script |= print_rule_transforms(rule);
@@ -537,7 +540,13 @@ int main(int argc, char **argv)
 			return 1;
 		}
 		ifs.close();
-		print_injection_summary();
+		try {
+			print_injection_summary();
+		} catch (const std::exception &e) {
+			printf("\nInvalid value in injection file %s: %s\n",
+				injection_file.c_str(), e.what());
+			return 1;
+		}
 	}
 
 	if (customized_config_enabled) {

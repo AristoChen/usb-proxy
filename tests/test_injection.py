@@ -1,16 +1,20 @@
 """The injection rules from README.md, on an HID boot mouse. The device
 sends 4-byte reports [buttons, X, Y, wheel]; the test checks what reaches
-the host."""
+the host. Then the control rules, on a SourceSink device."""
 
 import copy
+import errno
 import json
 import os
+import re
 import subprocess
 
 import pytest
+import usb.core
 import usb.util
 
-from vusb import PROXY, REPO, char_dev, endpoint, open_copy, read_in
+from vusb import (PROXY, REPO, char_dev, endpoint, find_device, open_copy, pattern, read,
+                  read_in, wait_for)
 
 MOUSE_VID, MOUSE_PID = 0x1209, 0x0005  # pid.codes test VID
 # Boot mouse: 3 buttons, then X, Y and wheel as signed bytes.
@@ -90,12 +94,13 @@ def mouse(pair, make_gadget):
         reason="usb-proxy was built without Lua")) for name in CASES])
 def test_rules(pair, mouse, start_proxy, tmp_path, case):
     rules, reports = copy.deepcopy(CASES[case])
-    # README: ep_address is the device's address in hex digits, read as a
-    # decimal number, so 0x81 is written 81. An address with a-f can't be.
+    # README: ep_address is the device's address in hex digits, so 0x81 is
+    # written 81 or "81". Only the string can hold the digits a-f. The first
+    # rule gets the number.
     digits = f"{mouse.address:x}"
-    assert digits.isdigit(), f"endpoint 0x{digits} can't be written as an ep_address"
-    for rule in rules:
-        rule["ep_address"] = int(digits)
+    assert digits.isdigit(), f"endpoint 0x{digits} can't be written as a number"
+    for index, rule in enumerate(rules):
+        rule["ep_address"] = digits if index else int(digits)
     path = tmp_path / "injection.json"
     path.write_text(json.dumps({"control": {"modify": [], "ignore": [], "stall": []},
                                 "int": rules, "bulk": [], "isoc": []}))
@@ -110,3 +115,114 @@ def test_rules(pair, mouse, start_proxy, tmp_path, case):
     finally:
         os.close(fd)
         usb.util.dispose_resources(link.dev)
+
+
+CTRL_VID, CTRL_PID = 0x1209, 0x0001  # no host driver binds to it
+
+
+def control_rule(*fields, **action):
+    """A rule for the requests whose setup packet starts with these fields.
+    It matches any value in the fields that are not given."""
+    names = ("bRequestType", "bRequest", "wValue", "wIndex", "wLength")
+    return {"enable": True, **{n: f"{v:x}" for n, v in zip(names, fields)}, **action}
+
+
+def change_string(index, old, new):
+    """Like the README's example."""
+    old, utf16 = old.encode("utf-16le"), new.encode("utf-16le")
+    return control_rule(0x80, 6, 0x0300 + index, 0x0409,
+                        content_pattern=["".join(f"\\x{b:02x}" for b in old)],
+                        replacement="".join(f"\\x{b:02x}" for b in utf16),
+                        operations=[{"type": "set", "offset": 0, "value": 2 + len(utf16)}])
+
+
+def rules_file(tmp_path, rules):
+    path = tmp_path / "injection.json"
+    path.write_text(json.dumps(rules))
+    return str(path)
+
+
+@pytest.fixture
+def control_copy(pair, make_gadget, start_proxy, tmp_path):
+    """Factory: the copy of a SourceSink target, with control rules. The
+    target keeps the data of request 0x5B and returns it for 0x5C."""
+    devs = []
+
+    def start(product="Source/sink", **rules):
+        gadget = make_gadget(CTRL_VID, CTRL_PID, product)
+        gadget.function("SourceSink.0")
+        pair.plug(gadget)
+        start_proxy(CTRL_VID, CTRL_PID, "--injection_file",
+                    rules_file(tmp_path, {"control": rules}))
+        devs.append(find_device(pair.copy_bus, CTRL_VID, CTRL_PID))
+        return devs[-1]
+
+    yield start
+    for dev in devs:
+        usb.util.dispose_resources(dev)
+
+
+def exchange(dev, data):
+    """Give the target data to keep, and return what it kept."""
+    dev.ctrl_transfer(0x40, 0x5B, 0, 0, data)
+    return bytes(dev.ctrl_transfer(0xC0, 0x5C, 0, 0, len(data)))
+
+
+def test_readme_example(pair, control_copy):
+    """The rule from README.md that changes a product name. Its values are
+    numbers, and it leaves wLength out."""
+    with open(f"{REPO}/README.md") as f:
+        example = re.search(r"Example: change the product name.*?```json\n(.*?)```",
+                            f.read(), re.S).group(1)
+    control_copy(product="Mouse", **json.loads(example)["control"])
+    assert read(f"{pair.copy_sysfs}/product") == "My mouse"
+
+
+@pytest.mark.parametrize("new", ["Sink/source", "Sink"])
+def test_change_string(pair, control_copy, new):
+    """A name of the same length, and a shorter one."""
+    dev = control_copy(modify=[change_string(2, "Source/sink", new)])
+    assert read(f"{pair.copy_sysfs}/product") == new
+    want = bytes([2 + 2 * len(new), 3]) + new.encode("utf-16le")
+    # Not a part of the old string, which has 24 bytes, apart from its first
+    # 2 bytes: the pattern doesn't match a part.
+    for length in (2, 24, 255):
+        assert bytes(dev.ctrl_transfer(0x80, 6, 0x0302, 0x0409, length)) == want[:length]
+
+
+@pytest.mark.parametrize("setup, data", [
+    pytest.param((0xC0, 0x5C, 0, 0), 8, id="in"),
+    pytest.param((0x40, 0x5B, 0, 0), bytes(8), id="out"),
+])
+def test_stall(control_copy, setup, data):
+    """Requests that work without the rule. The host can go on after the
+    stall."""
+    length = data if isinstance(data, int) else len(data)
+    dev = control_copy(stall=[control_rule(*setup, length)])
+    with pytest.raises(usb.core.USBError) as error:
+        dev.ctrl_transfer(*setup, data)
+    assert error.value.errno == errno.EPIPE
+    assert exchange(dev, pattern(16, 1)) == pattern(16, 1)
+
+
+def test_rule_summary(start_proxy, tmp_path):
+    """What the rules match, as usb-proxy prints it at startup: hex digits
+    as a number or as a string, and any value for a field that is left out."""
+    proxy = start_proxy(CTRL_VID, CTRL_PID, "--injection_file", rules_file(tmp_path, {
+        "control": {"stall": [{"enable": True, "bRequestType": "0xC0", "bRequest": "5c",
+                               "wValue": 302, "wLength": "ff"}]},
+        "int": [{"enable": True, "ep_address": "8a"}]}), ready=False)
+    wait_for(lambda: "control/stall" in proxy.log(), 5, "the summary of the rules")
+    assert "EP 0x8a" in proxy.log()
+    assert "bRequestType=0xc0 bRequest=0x5c wValue=0x302 wIndex=any wLength=0xff" in proxy.log()
+
+
+@pytest.mark.parametrize("value", ["0xzz", "", "81h", "10000", "-1", [81]])
+def test_bad_value(start_proxy, tmp_path, value):
+    """usb-proxy says so and exits, instead of a crash at the first request."""
+    proxy = start_proxy(CTRL_VID, CTRL_PID, "--injection_file", rules_file(tmp_path, {
+        "control": {"stall": [{"enable": True, "wLength": value}]}}), ready=False)
+    assert proxy.wait_exit(5) == 1
+    assert "Invalid value in injection file" in proxy.log()
+    if isinstance(value, str):
+        assert f': "{value}"' in proxy.log()

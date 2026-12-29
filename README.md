@@ -201,6 +201,8 @@ Note: The comment in the following template is only for explaining the meaning, 
 
 **Note on `ep_address`:** Always use the physical device's original endpoint address (as reported by `lsusb -v`), written as hex digits, e.g. `81` for `0x81`. This applies even when `--auto_remap_endpoints` is in use: remapping only changes the address advertised to the USB host in the descriptor; the proxy always matches injection rules against the original device address internally.
 
+**Note on hex values:** `ep_address` and the fields from `bRequestType` to `wLength` are hex digits: `81` means `0x81`. A JSON number can't hold the digits `a` to `f`, so write such a value as a string: `"a1"` or `"0xa1"`. A control rule matches any value of a field that it leaves out. At startup, `usb-proxy` prints the values that each rule matches.
+
 **Note on packet boundaries:** For the `int`, `bulk` and `isoc` sections, rules are applied to one USB packet at a time (up to 512 bytes for high-speed bulk), in both directions. Offsets start at the beginning of each packet, and a pattern that spans two packets does not match.
 
 Three approaches are available, in order of increasing flexibility:
@@ -385,6 +387,28 @@ The button byte is at offset 1 (after the report ID byte), so the same `xor` tri
 Note: `scale` + `clamp` with `"size": 2` can replace `mouse_speed_limit_int16.lua` for everything except the dead zone, which requires conditional logic and still needs Lua.
 
 `content_pattern` and `operations` can be combined in one rule: the pattern replacement runs first, then operations are applied to the result.
+
+**Example: change the product name that the host sees**
+
+This changes the name `Mouse` to `My mouse`. `wValue` is `302`: type 3 (string) and index 2 (`iProduct` in `lsusb -v`). `wIndex` is the language. `wLength` is left out, because hosts ask for the same string with several lengths, like 2 and 255. Strings are UTF-16, so each character is followed by `\\x00`. The first byte of a string descriptor is its length, 2 + 2 * the number of characters: the `set` operation changes it to 18, also when the host asks for the first 2 bytes only. The device cuts its answer to `wLength` before the rule sees it, so the pattern only matches when the host asks for the whole old string.
+```json
+{
+    "control": {
+        "modify": [
+            {
+                "enable": true,
+                "bRequestType": 80,
+                "bRequest": 6,
+                "wValue": 302,
+                "wIndex": 409,
+                "content_pattern": ["\\x4d\\x00\\x6f\\x00\\x75\\x00\\x73\\x00\\x65\\x00"],
+                "replacement": "\\x4d\\x00\\x79\\x00\\x20\\x00\\x6d\\x00\\x6f\\x00\\x75\\x00\\x73\\x00\\x65\\x00",
+                "operations": [{ "type": "set", "offset": 0, "value": 18 }]
+            }
+        ]
+    }
+}
+```
 
 ---
 
